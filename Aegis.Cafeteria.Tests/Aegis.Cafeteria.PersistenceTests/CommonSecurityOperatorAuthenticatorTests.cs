@@ -4,6 +4,7 @@ using Aegis.Cafeteria.Infrastructure.Security;
 using Aegis.Cafeteria.Infrastructure.Configuration;
 using Common.Security.Abstractions;
 using Common.Security.Models;
+using Microsoft.Extensions.Logging;
 using Microsoft.Extensions.Logging.Abstractions;
 using Microsoft.EntityFrameworkCore;
 
@@ -46,6 +47,54 @@ public sealed class CommonSecurityOperatorAuthenticatorTests
     }
 
     [Fact]
+    public async Task ApprovalRestoresAccessThroughTheExistingRoleAndKeepsCredentialRejectionDistinct()
+    {
+        using var fixture = new SecurityAccountFixture();
+        VerifiedIdentity identity = fixture.Identity();
+        var roles = new CafeteriaAuthorizationStore(fixture.Factory, new());
+        await roles.EnsureInitializedAsync();
+        await using (var db = fixture.Factory.CreateDbContext())
+            await db.Database.ExecuteSqlRawAsync("INSERT INTO CafeteriaSecurityUserRoles(UserId,RoleKey) VALUES('fwright','Operator')");
+
+        var log = new LoginLog();
+        var provider = new FakeAuthenticator(AuthenticationResult.Succeeded(identity));
+        var authenticator = Create(fixture, provider, logger: log);
+        string testPassword = "fixture-only-password";
+        Assert.Null(await authenticator.AuthenticateAsync("fwright", testPassword));
+        Assert.Contains("PendingAccess", Assert.Single(log.Entries).Message);
+        Assert.Equal("OperatorAccountInactive", log.Entries[0].Name);
+
+        var account = Assert.Single(fixture.Accounts.List());
+        fixture.Accounts.SetStatus(account.Id, SecurityAccountStatus.Active, "test-administrator");
+        var authorized = await authenticator.AuthenticateAsync("fwright", testPassword);
+        Assert.NotNull(authorized);
+        Assert.Equal(account.Id, authorized.AccountId);
+        Assert.Equal("fwright", authorized.UserId);
+        Assert.False(authorized.IsManager);
+        Assert.Equal(identity.Key, Assert.Single(fixture.Accounts.GetIdentities(account.Id)).Key);
+
+        provider.Result = AuthenticationResult.Failed();
+        Assert.Null(await authenticator.AuthenticateAsync("fwright", testPassword));
+        Assert.Equal("OperatorProviderRejected", log.Entries[^1].Name);
+        Assert.Contains("InvalidCredentials", log.Entries[^1].Message);
+        Assert.All(log.Entries, entry => Assert.DoesNotContain(testPassword, entry.Message));
+    }
+
+    [Fact]
+    public async Task DifferentImmutableIdentityWithTheSameAliasRequiresBindingApproval()
+    {
+        using var fixture = new SecurityAccountFixture();
+        var original = fixture.Identity();
+        var account = fixture.Approve(original);
+        var log = new LoginLog();
+        var provider = new FakeAuthenticator(AuthenticationResult.Succeeded(fixture.Identity(subject: "different-directory-user")));
+
+        Assert.Null(await Create(fixture, provider, logger: log).AuthenticateAsync("fwright", "test-password"));
+        Assert.Equal("OperatorBindingApprovalRequired", Assert.Single(log.Entries).Name);
+        Assert.Equal(original.Key, Assert.Single(fixture.Accounts.GetIdentities(account.Id)).Key);
+    }
+
+    [Fact]
     public async Task DirectoryManagerGroupCannotBypassPendingAccess()
     {
         using var fixture = new SecurityAccountFixture();
@@ -72,11 +121,25 @@ public sealed class CommonSecurityOperatorAuthenticatorTests
         Assert.Equal(0, provider.Calls);
     }
 
-    private static CommonSecurityOperatorAuthenticator Create(SecurityAccountFixture fixture, FakeAuthenticator provider, OperatorSecurityOptions? options = null)
-        => new(provider, fixture.Factory, options ?? new(), fixture.Accounts, NullLogger<CommonSecurityOperatorAuthenticator>.Instance);
+    private static CommonSecurityOperatorAuthenticator Create(SecurityAccountFixture fixture, FakeAuthenticator provider,
+        OperatorSecurityOptions? options = null, ILogger<CommonSecurityOperatorAuthenticator>? logger = null)
+        => new(provider, fixture.Factory, options ?? new(), fixture.Accounts,
+            logger ?? NullLogger<CommonSecurityOperatorAuthenticator>.Instance);
+
     private sealed class FakeAuthenticator(AuthenticationResult result) : IAuthenticator
     {
         public int Calls { get; private set; }
-        public AuthenticationResult Authenticate(string loginName, string password) { Calls++; return result; }
+        public AuthenticationResult Result { get; set; } = result;
+        public AuthenticationResult Authenticate(string loginName, string password) { Calls++; return Result; }
+    }
+
+    private sealed class LoginLog : ILogger<CommonSecurityOperatorAuthenticator>
+    {
+        public List<(string? Name, string Message)> Entries { get; } = [];
+
+        public IDisposable? BeginScope<TState>(TState state) where TState : notnull => null;
+        public bool IsEnabled(LogLevel logLevel) => true;
+        public void Log<TState>(LogLevel logLevel, EventId eventId, TState state, Exception? exception,
+            Func<TState, Exception?, string> formatter) => Entries.Add((eventId.Name, formatter(state, exception)));
     }
 }

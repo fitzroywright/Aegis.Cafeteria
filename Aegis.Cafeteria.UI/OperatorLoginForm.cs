@@ -1,4 +1,5 @@
 using Aegis.Cafeteria.Application.Security;
+using Microsoft.Extensions.Logging;
 
 namespace Aegis.Cafeteria.UI;
 
@@ -11,6 +12,7 @@ public sealed class OperatorLoginForm : Form
 
     private readonly IOperatorAuthenticator authenticator;
     private readonly IOperatorSession session;
+    private readonly ILogger<OperatorLoginForm> logger;
     private readonly Action<string, string?>? showStartupProgress;
     private readonly Action? hideStartupProgress;
     private readonly TextBox userName = new() { Width = 310, Height = 32, BorderStyle = BorderStyle.FixedSingle, TabIndex = 0 };
@@ -22,12 +24,14 @@ public sealed class OperatorLoginForm : Form
     (
           IOperatorAuthenticator authenticator
         , IOperatorSession session
+        , ILogger<OperatorLoginForm> logger
         , Action<string, string?>? showStartupProgress = null
         , Action? hideStartupProgress = null
     )
     {
         this.authenticator = authenticator;
         this.session = session;
+        this.logger = logger;
         this.showStartupProgress = showStartupProgress;
         this.hideStartupProgress = hideStartupProgress;
 
@@ -121,8 +125,8 @@ public sealed class OperatorLoginForm : Form
         {
             ShowStartupProgressWindow
             (
-                  "Connecting to Cafeteria Services..."
-                , "Authenticating the operator securely through Common.Security."
+                  "Signing in..."
+                , "Checking operator credentials and POS access."
             );
 
             OperatorIdentity? identity = await authenticator.AuthenticateAsync(enteredUserName, enteredPassword);
@@ -132,7 +136,7 @@ public sealed class OperatorLoginForm : Form
             {
                 this.hideStartupProgress?.Invoke();
                 RestoreLoginWindow();
-                status.Text = "Username or password was not accepted.";
+                status.Text = "Sign-in failed. Contact support if it continues.";
                 password.Focus();
                 return;
             }
@@ -140,7 +144,7 @@ public sealed class OperatorLoginForm : Form
             session.SignIn(identity);
             this.showStartupProgress?.Invoke
             (
-                  "Cafeteria Services connected."
+                  "Operator signed in."
                 , $"Signed in as {identity.DisplayName}. Starting online synchronization."
             );
             DialogResult = DialogResult.OK;
@@ -148,9 +152,11 @@ public sealed class OperatorLoginForm : Form
         }
         catch (Exception ex)
         {
+            logger.LogWarning(new EventId(2107, "OperatorSignInError"),
+                "Operator sign-in could not be completed. Exception type: {ExceptionType}", ex.GetType().Name);
             this.hideStartupProgress?.Invoke();
             RestoreLoginWindow();
-            status.Text = "Cafeteria Services is unavailable: " + ex.GetBaseException().Message;
+            status.Text = "Sign-in failed. Contact support if it continues.";
             password.Clear();
             password.Focus();
         }

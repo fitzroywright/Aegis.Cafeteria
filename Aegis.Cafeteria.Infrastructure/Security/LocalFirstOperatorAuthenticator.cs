@@ -30,7 +30,7 @@ public sealed class LocalFirstOperatorAuthenticator(
 
         if (servicesAuthenticator is not null)
         {
-            _ = Task.Run(() => EstablishServicesSessionAsync(loginName, password));
+            servicesAuthenticator.Session.StartSignIn(() => EstablishServicesSessionAsync(loginName, password));
         }
 
         return local;
@@ -40,7 +40,9 @@ public sealed class LocalFirstOperatorAuthenticator(
     {
         try
         {
-            _ = await servicesAuthenticator!.AuthenticateAsync(loginName, password);
+            if (await servicesAuthenticator!.AuthenticateAsync(loginName, password) is null)
+                throw new CafeteriaServicesAuthenticationException(
+                    "Cafeteria Services denied sign-in (HTTP 401). Check the operator's account and Cafeteria access on the server.");
         }
         catch (Exception exception)
         {
@@ -48,6 +50,9 @@ public sealed class LocalFirstOperatorAuthenticator(
                 exception,
                 "Cafeteria Services session token could not be established for {LoginName}; POS remains available locally",
                 loginName);
+            if (exception is CafeteriaServicesAuthenticationException) throw;
+            throw new CafeteriaServicesAuthenticationException(
+                "Cafeteria Services sign-in failed unexpectedly. Check the POS logs.", exception);
         }
     }
 }

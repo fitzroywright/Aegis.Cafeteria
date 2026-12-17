@@ -190,6 +190,7 @@ internal static class Program
         (
               host.Services.GetRequiredService<IOperatorAuthenticator>()
             , host.Services.GetRequiredService<IOperatorSession>()
+              , host.Services.GetRequiredService<ILogger<OperatorLoginForm>>()
             , (status, detail) =>
             {
                 splash.Update(status, detail);

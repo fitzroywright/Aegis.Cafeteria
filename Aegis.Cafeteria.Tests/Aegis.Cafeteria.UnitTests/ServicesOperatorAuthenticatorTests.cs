@@ -96,6 +96,64 @@ public sealed class ServicesOperatorAuthenticatorTests
         Assert.Equal("ABC123", session.Token);
     }
 
+    [Theory]
+    [InlineData(true)]
+    [InlineData(false)]
+    public async Task EmployeeRefresh_WaitsForSignIn_AndRequiresToken(bool accepted)
+    {
+        var session = new PosServicesSession();
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.StartSignIn(async () =>
+        {
+            await release.Task;
+            if (accepted) session.Set("issued", DateTimeOffset.UtcNow.AddMinutes(5));
+        });
+        int sent = 0;
+        using var client = new HttpClient(new PosServicesTokenHandler(session)
+        {
+            InnerHandler = new StubHandler(request =>
+            {
+                sent++;
+                Assert.Equal("issued", Assert.Single(request.Headers.GetValues("X-Aegis-POS-Token")));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            })
+        });
+        var refresh = client.GetAsync("https://localhost/api/reference/customers/batch");
+        Assert.False(refresh.IsCompleted);
+        release.SetResult();
+        if (accepted)
+        {
+            using var response = await refresh;
+            Assert.Equal(1, sent);
+        }
+        else
+        {
+            await Assert.ThrowsAsync<CafeteriaServicesAuthenticationException>(() => refresh);
+            Assert.Equal(0, sent);
+        }
+    }
+
+    [Fact]
+    public async Task EmployeeRefresh_ReportsSignInFailureUntilNextSuccessfulLogin()
+    {
+        var session = new PosServicesSession();
+        using var client = new HttpClient(new PosServicesTokenHandler(session)
+        {
+            InnerHandler = new StubHandler(_ => new HttpResponseMessage(HttpStatusCode.OK))
+        });
+        const string url = "https://localhost/api/reference/customers/batch";
+        session.StartSignIn(() => throw new CafeteriaServicesAuthenticationException("HTTP 503"));
+        var failure = await Assert.ThrowsAsync<CafeteriaServicesAuthenticationException>(() => client.GetAsync(url));
+        Assert.Equal("HTTP 503", failure.Message);
+        session.StartSignIn(() =>
+        {
+            session.Set("issued", DateTimeOffset.UtcNow.AddMinutes(5));
+            return Task.CompletedTask;
+        });
+        using var response = await client.GetAsync(url);
+        Assert.True(response.IsSuccessStatusCode);
+    }
+
     private static ServicesOperatorAuthenticator CreateAuthenticator(
         Func<HttpRequestMessage, HttpResponseMessage> responder)
     {

@@ -10,6 +10,35 @@ public sealed class PosServicesSession
     private readonly object syncRoot = new();
     private string? token;
     private DateTimeOffset expiresAt;
+    private Task<string?> signIn = Task.FromResult<string?>(null);
+
+    public void StartSignIn(Func<Task> authenticate)
+    {
+        lock (syncRoot)
+        {
+            token = null;
+            signIn = Task.Run<string?>(async () =>
+            {
+                try
+                {
+                    await authenticate();
+                    return null;
+                }
+                catch (CafeteriaServicesAuthenticationException error)
+                {
+                    return error.Message;
+                }
+            });
+        }
+    }
+
+    internal Task<string?> WaitForSignInAsync(CancellationToken cancellationToken)
+    {
+        lock (syncRoot)
+        {
+            return signIn.WaitAsync(cancellationToken);
+        }
+    }
 
     public string? Token
     {
@@ -44,16 +73,29 @@ public sealed class PosServicesSession
 
 public sealed class PosServicesTokenHandler(PosServicesSession session) : DelegatingHandler
 {
-    protected override Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+    protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
+        bool reference = request.RequestUri!.AbsolutePath.Contains("/api/reference/", StringComparison.OrdinalIgnoreCase);
+        string? failure = reference ? await session.WaitForSignInAsync(cancellationToken) : null;
+
         string? token = session.Token;
+        if (reference && string.IsNullOrWhiteSpace(token))
+            throw new CafeteriaServicesAuthenticationException(
+                failure ?? "No active Cafeteria Services session. Sign in again.");
         if (!string.IsNullOrWhiteSpace(token))
         {
             request.Headers.Remove("X-Aegis-POS-Token");
             request.Headers.TryAddWithoutValidation("X-Aegis-POS-Token", token);
         }
 
-        return base.SendAsync(request, cancellationToken);
+        HttpResponseMessage response = await base.SendAsync(request, cancellationToken);
+        if (reference && response.StatusCode == HttpStatusCode.Unauthorized)
+        {
+            response.Dispose();
+            throw new HttpRequestException("Cafeteria Services rejected the POS session (401). Sign in again and retry the refresh.",
+                null, HttpStatusCode.Unauthorized);
+        }
+        return response;
     }
 }
 
@@ -81,6 +123,8 @@ public sealed class ServicesOperatorAuthenticator
     , ILogger<ServicesOperatorAuthenticator> logger
 ) : IOperatorAuthenticator
 {
+    internal PosServicesSession Session => servicesSession;
+
     public async Task<OperatorIdentity?> AuthenticateAsync
     (
           string loginName
@@ -130,7 +174,7 @@ public sealed class ServicesOperatorAuthenticator
             if (response.StatusCode == HttpStatusCode.Unauthorized)
             {
                 servicesSession.Clear();
-                logger.LogInformation("Cafeteria operator credentials were rejected for {LoginName}", Normalize(loginName));
+                logger.LogWarning("Cafeteria Services denied operator sign-in (HTTP 401) for {LoginName}", Normalize(loginName));
                 return null;
             }
 
