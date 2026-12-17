@@ -764,7 +764,7 @@ public sealed class MainWindow : Window
                 cacheStatus.Text = run.Message;
                 return;
             }
-            if (run is not null && run.Message != "Ready to refresh")
+            if (run is not null && run.Message.StartsWith("Refresh failed"))
             {
                 cacheStatus.Text = run.Message;
                 cacheStatus.Foreground = run.Message.StartsWith("Refresh failed") ? Brushes.Red : Brushes.Green;
@@ -772,13 +772,13 @@ public sealed class MainWindow : Window
             }
             var age = cache.Age(DateTimeOffset.UtcNow);
             if (cache.EmployeeCount == 0) cacheStatus.Text = "Employee cache: EMPTY";
-            else if (!age.HasValue) cacheStatus.Text = $"Employee cache: {cache.EmployeeCount:N0} • age unknown";
+            else if (!age.HasValue) cacheStatus.Text = $"Employee cache: {cache.EmployeeCount:N0} • awaiting first verified refresh";
             else if (age.Value.TotalHours < 1) cacheStatus.Text = $"Employee cache: {cache.EmployeeCount:N0} • {(int)age.Value.TotalMinutes}m old";
             else cacheStatus.Text = $"Employee cache: {cache.EmployeeCount:N0} • {age.Value.TotalHours:0.0}h old";
             var ageMinutes = age?.TotalMinutes;
             cacheStatus.Foreground = cache.EmployeeCount == 0 || ageMinutes >= healthOptions.EmployeeCacheCriticalMinutes
                 ? Brushes.Red
-                : ageMinutes >= healthOptions.EmployeeCacheWarningMinutes
+                : !ageMinutes.HasValue || ageMinutes >= healthOptions.EmployeeCacheWarningMinutes
                     ? Brushes.Orange
                     : Brushes.Green;
             if (!string.IsNullOrWhiteSpace(cache.LastError))
@@ -1146,7 +1146,8 @@ public sealed class MainWindow : Window
             , this.managerAuthorization
             , manager.UserId
         );
-        ProductMaintenanceWindow window = new(maintenance);
+        ProductMaintenanceWindow window = new(maintenance,
+            this.services.GetService<ProductImportClient>(), manager.UserId);
         await window.ShowDialog(this);
         await LoadProductsAsync();
     }

@@ -2,6 +2,9 @@ namespace Aegis.Cafeteria.Application.Integration;
 
 public interface ILegacyCafeteriaMigrationSource
 {
+    Task<IReadOnlyList<LegacyCafeteriaProductSnapshot>> ReadConfiguredProductsAsync(
+        CancellationToken cancellationToken = default);
+
     Task<LegacyCafeteriaMonthSnapshot> ReadMonthAsync(
         string connectionString,
         int year,
@@ -42,3 +45,7 @@ public sealed record LegacyCafeteriaProductSnapshot(
     string Code,
     string Name,
     decimal Price);
+
+public sealed record ProductImportRequest(string? PreviewId);
+public sealed record ProductImportResult(string PreviewId, LegacyCafeteriaProductSnapshot[] Products,
+    int ImportEventsCreated, Guid[] OperationIds);

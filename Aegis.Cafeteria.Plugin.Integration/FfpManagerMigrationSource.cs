@@ -2,9 +2,21 @@ namespace Aegis.Cafeteria.Plugin.Integration;
 
 using Aegis.Cafeteria.Application.Integration;
 using Microsoft.Data.SqlClient;
+using Microsoft.Extensions.Configuration;
 
 public sealed class FfpManagerMigrationSource : ILegacyCafeteriaMigrationSource
 {
+    private readonly IConfiguration? configuration;
+
+    // The standalone migration tool supplies its own source connection.
+    public FfpManagerMigrationSource() { }
+    public FfpManagerMigrationSource(IConfiguration configuration) => this.configuration = configuration;
+
+    public Task<IReadOnlyList<LegacyCafeteriaProductSnapshot>> ReadConfiguredProductsAsync(
+        CancellationToken cancellationToken = default)
+        => ReadProductsAsync(FfpManagerIntegrationProvider.ResolveConnectionString(
+            configuration ?? throw new InvalidOperationException("Product source is not configured.")), cancellationToken);
+
     public async Task<IReadOnlyList<LegacyCafeteriaProductSnapshot>> ReadProductsAsync(
         string connectionString,
         CancellationToken cancellationToken = default)

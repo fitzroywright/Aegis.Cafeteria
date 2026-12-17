@@ -2,6 +2,7 @@ namespace Aegis.Cafeteria.Infrastructure.Services;
 
 using Aegis.Cafeteria.Application.Integration;
 using Aegis.Cafeteria.Infrastructure.Configuration;
+using Aegis.Cafeteria.Infrastructure.Security;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
@@ -9,7 +10,8 @@ public sealed class ReferenceRefreshWorker(
     ReferenceDataRefreshService refresh,
     CafeteriaServicesOptions options,
     ICustomerReferenceCacheStatus cacheStatus,
-    ILogger<ReferenceRefreshWorker> logger) : BackgroundService
+    ILogger<ReferenceRefreshWorker> logger,
+    PosServicesSession? session = null) : BackgroundService
 {
     protected override async Task ExecuteAsync(CancellationToken stoppingToken)
     {
@@ -18,12 +20,10 @@ public sealed class ReferenceRefreshWorker(
 
         TimeSpan refreshInterval = TimeSpan.FromMinutes(Math.Max(1, options.ReferenceRefreshIntervalMinutes));
 
-        // Never launch a large workforce/photo refresh as part of POS startup.
-        // Existing local cache is immediately usable. If the cache is empty, allow
-        // a short grace period and populate it in the background; otherwise wait
-        // for the normal refresh interval before the first automatic refresh.
+        // A pre-upgrade roster is usable, but has no verified refresh time yet.
+        // Give it the same background refresh grace period as an empty cache.
         CustomerReferenceCacheStatus initialStatus = await cacheStatus.GetAsync(stoppingToken);
-        TimeSpan initialDelay = initialStatus.EmployeeCount > 0
+        TimeSpan initialDelay = initialStatus.EmployeeCount > 0 && initialStatus.CacheUpdatedAtUtc.HasValue
             ? refreshInterval
             : TimeSpan.FromSeconds(Math.Max(1, options.EmptyCacheRefreshDelaySeconds));
 
@@ -38,6 +38,12 @@ public sealed class ReferenceRefreshWorker(
 
         while (!stoppingToken.IsCancellationRequested)
         {
+            if (session?.RequiresSignIn == true)
+            {
+                await Task.Delay(TimeSpan.FromSeconds(15), stoppingToken);
+                continue;
+            }
+
             CustomerReferenceCacheStatus status = await cacheStatus.GetAsync(stoppingToken);
             DateTimeOffset? freshness = status.LastSuccessUtc ?? status.CacheUpdatedAtUtc;
 
@@ -64,6 +70,8 @@ public sealed class ReferenceRefreshWorker(
                 "customers",
                 () => refresh.RefreshCustomersAsync(stoppingToken),
                 stoppingToken);
+
+            if (session?.RequiresSignIn == true) continue;
 
             await TryRefreshAsync(
                 "holidays",

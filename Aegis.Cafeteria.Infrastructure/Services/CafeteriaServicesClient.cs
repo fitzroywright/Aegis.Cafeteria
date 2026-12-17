@@ -32,7 +32,7 @@ public sealed record MonthOperationResult
 
 public sealed class CafeteriaServicesClient(HttpClient http, IHttpClientFactory? clientFactory = null)
 {
-    internal const string MonthOpeningClient = "Cafeteria.MonthOpening";
+    internal const string MonthLifecycleClient = "Cafeteria.MonthLifecycle";
 
     public async Task<IReadOnlyList<CafeteriaServiceEventEnvelope>> GetEventsAsync
     (
@@ -115,7 +115,7 @@ public sealed class CafeteriaServicesClient(HttpClient http, IHttpClientFactory?
         int month,
         CancellationToken cancellationToken = default)
     {
-        using HttpClient? dedicated = clientFactory?.CreateClient(MonthOpeningClient);
+        using HttpClient? dedicated = clientFactory?.CreateClient(MonthLifecycleClient);
         try
         {
             return await SendForResultAsync<MonthOperationResult>(
@@ -150,11 +150,22 @@ public sealed class CafeteriaServicesClient(HttpClient http, IHttpClientFactory?
         int month,
         CancellationToken cancellationToken = default)
     {
-        return await SendForResultAsync<MonthOperationResult>(
-            HttpMethod.Post,
-            $"api/month-closing/retry?year={year}&month={month}",
-            new { },
-            cancellationToken);
+        using HttpClient? dedicated = clientFactory?.CreateClient(MonthLifecycleClient);
+        try
+        {
+            return await SendForResultAsync<MonthOperationResult>(
+                HttpMethod.Post,
+                $"api/month-closing/retry?year={year}&month={month}",
+                new { },
+                cancellationToken,
+                dedicated);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && ex.InnerException is TimeoutException)
+        {
+            throw new TimeoutException(
+                $"Month close for {year:D4}-{month:D2} timed out. Some employees may already be closed. " +
+                "Retry Month Close for the same month to skip completed employees.", ex);
+        }
     }
 
     public async Task EmailDailySalesReportAsync(

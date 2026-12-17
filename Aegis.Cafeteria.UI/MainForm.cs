@@ -7,6 +7,7 @@ using Aegis.Cafeteria.Application.Security;
 using Aegis.Cafeteria.Domain.Orders;
 using Aegis.Cafeteria.Domain.Identification;
 using Aegis.Cafeteria.Infrastructure.Configuration;
+using Aegis.Cafeteria.Infrastructure.Security;
 using Aegis.Cafeteria.Infrastructure.Services;
 using Aegis.Cafeteria.Reporting;
 using Aegis.Cafeteria.Reporting.Export;
@@ -503,7 +504,8 @@ public sealed class MainForm : Form
             , this.managerAuthorization
             , manager.UserId
         );
-        using CafeteriaAdministrationDialog dialog = new(maintenance);
+        using CafeteriaAdministrationDialog dialog = new(maintenance,
+            this.services.GetService<ProductImportClient>(), manager.UserId);
         dialog.ShowDialog(this);
         await LoadProductsAsync();
     }
@@ -815,13 +817,20 @@ public sealed class MainForm : Form
             var age = status.Age(DateTimeOffset.UtcNow);
             var ageMinutes = age?.TotalMinutes;
 
+            if (!status.RefreshInProgress && ServicesSignInRequired())
+            {
+                this.cacheStatus.Text = $"● Employee cache: {status.EmployeeCount:N0} • Sign in to resume updates";
+                this.cacheStatus.LinkColor = Color.DarkOrange;
+                return;
+            }
+
             if (!status.RefreshInProgress && status.LastError is not null)
             {
                 this.cacheStatus.Text = $"● Employee refresh failed: {status.LastError}";
                 this.cacheStatus.LinkColor = Red;
                 return;
             }
-            if (!status.RefreshInProgress && run is not null && run.Message != "Ready to refresh")
+            if (!status.RefreshInProgress && run is not null && (run.Running || run.Message.StartsWith("Refresh failed")))
             {
                 this.cacheStatus.Text = $"● {run.Message}";
                 this.cacheStatus.LinkColor = run.Message.StartsWith("Refresh failed") ? Red : run.Running ? Blue : Green;
@@ -834,7 +843,7 @@ public sealed class MainForm : Form
                 return;
             }
 
-            if (status.EmployeeCount == 0 || !status.CacheUpdatedAtUtc.HasValue)
+            if (status.EmployeeCount == 0)
             {
                 this.cacheStatus.Text = "● Employee cache: EMPTY";
                 this.cacheStatus.LinkColor = Red;
@@ -845,7 +854,7 @@ public sealed class MainForm : Form
             this.cacheStatus.Text = $"● Employee cache: {status.EmployeeCount:N0} • {ageText}";
             this.cacheStatus.LinkColor = ageMinutes >= this.healthOptions.EmployeeCacheCriticalMinutes
                 ? Red
-                : ageMinutes >= this.healthOptions.EmployeeCacheWarningMinutes
+                : !ageMinutes.HasValue || ageMinutes >= this.healthOptions.EmployeeCacheWarningMinutes
                     ? Color.DarkOrange
                     : Green;
 
@@ -864,11 +873,33 @@ public sealed class MainForm : Form
         finally { this.readingCacheStatus = false; }
     }
 
+    private bool ServicesSignInRequired() =>
+        this.services.GetService<ReferenceDataRefreshService>() is not null &&
+        this.services.GetRequiredService<PosServicesSession>().RequiresSignIn;
+
+    private bool ReconnectServices()
+    {
+        var current = this.operatorSession.Current;
+        if (current is null)
+        {
+            MessageBox.Show(this, "Your local session ended. Restart the POS and sign in.", "Cafeteria");
+            return false;
+        }
+        using var login = new OperatorLoginForm(this.services.GetRequiredService<ServicesOperatorAuthenticator>(),
+            this.operatorSession, this.services.GetRequiredService<ILogger<OperatorLoginForm>>(), reconnectOperator: current);
+        if (login.ShowDialog(this) != DialogResult.OK) return false;
+        var session = this.services.GetRequiredService<PosServicesSession>();
+        if (this.operatorSession.Current?.AccountId == current.AccountId && session.Token != null) return true;
+        session.Clear();
+        return false;
+    }
+
     private Task ShowCacheStatusAsync()
     {
         if (this.cacheStatusWindow is null || this.cacheStatusWindow.IsDisposed)
         {
-            this.cacheStatusWindow = new CacheStatusDialog(this.cacheStatusProvider, this.services.GetService<ReferenceDataRefreshService>());
+            this.cacheStatusWindow = new CacheStatusDialog(this.cacheStatusProvider,
+                this.services.GetService<ReferenceDataRefreshService>(), ServicesSignInRequired, ReconnectServices);
             this.cacheStatusWindow.Show(this);
         }
         else
@@ -881,7 +912,7 @@ public sealed class MainForm : Form
 
     private static string FormatCacheAge(TimeSpan? age)
     {
-        if (!age.HasValue) return "age unknown";
+        if (!age.HasValue) return "awaiting first verified refresh";
         if (age.Value.TotalMinutes < 1) return "updated just now";
         if (age.Value.TotalHours < 1) return $"updated {(int)age.Value.TotalMinutes}m ago";
         if (age.Value.TotalDays < 1) return $"updated {age.Value.TotalHours:0.0}h ago";

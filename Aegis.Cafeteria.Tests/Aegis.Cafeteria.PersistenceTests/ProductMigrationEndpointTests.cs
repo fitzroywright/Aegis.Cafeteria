@@ -1,6 +1,11 @@
 namespace Aegis.Cafeteria.PersistenceTests;
 
+using Aegis.Cafeteria.Application.Security;
+using Aegis.Cafeteria.Infrastructure.Persistence;
+using Aegis.Cafeteria.Infrastructure.Services;
+using Microsoft.Extensions.Logging.Abstractions;
 using System.Net;
+using Aegis.Cafeteria.Application.Integration;
 using System.Net.Http.Json;
 using System.Security.Claims;
 using System.Text.Json;
@@ -76,5 +81,97 @@ public sealed class ProductMigrationEndpointTests
         {
             SqliteTestDatabase.Delete(file);
         }
+    }
+    [Fact]
+    public async Task Manager_import_previews_validates_and_reuses_events_without_enabling_migrations()
+    {
+        string file = SqliteTestDatabase.CreatePath("product-manager-import");
+        try
+        {
+            var builder = WebApplication.CreateBuilder();
+            builder.WebHost.UseTestServer();
+            builder.Configuration["Migration:Enabled"] = "false";
+            var source = new CatalogSource();
+            builder.Services.AddSingleton<ILegacyCafeteriaMigrationSource>(source);
+            builder.Services.AddDbContextFactory<ServiceDbContext>(options => options.UseSqlite($"Data Source={file}"));
+            builder.Services.AddSignalR();
+            builder.Services.AddSingleton<ServiceEventRealtimePublisher>();
+            builder.Services.AddSingleton<CafeteriaOperationsFlowPublisher>();
+            builder.Services.AddSingleton<ServiceEventStore>();
+            builder.Services.AddAuthorization(o => o.AddPolicy("CafeteriaManagement", policy => policy.RequireRole("Manager")));
+            await using var app = builder.Build();
+            app.Use((context, next) =>
+            {
+                context.User = new ClaimsPrincipal(new ClaimsIdentity(
+                    [new Claim(ClaimTypes.Name, "Test Manager"), new Claim(ClaimTypes.Role, "Manager")], "Test"));
+                return next(context);
+            });
+            app.UseAuthorization();
+            MigrationEndpoints.Map(app);
+            app.MapGet("/api/pos/events", (long afterSequence, int take, ServiceEventStore store) =>
+                store.GetAfterAsync(afterSequence, take));
+            await app.StartAsync();
+            var factory = app.Services.GetRequiredService<IDbContextFactory<ServiceDbContext>>();
+            await using var db = await factory.CreateDbContextAsync();
+            await db.Database.EnsureCreatedAsync();
+            using var client = app.GetTestClient();
+            using var disabled = await client.PostAsJsonAsync("/api/migration/products", new { });
+            Assert.Equal(HttpStatusCode.NotFound, disabled.StatusCode);
+            const string path = "/api/management/products/import";
+            async Task<ProductImportResult> Send(string? id)
+            {
+                using var response = await client.PostAsJsonAsync(path, new ProductImportRequest(id));
+                response.EnsureSuccessStatusCode();
+                return (await response.Content.ReadFromJsonAsync<ProductImportResult>())!;
+            }
+            var preview = await Send(null);
+            Assert.Equal("Lunch", Assert.Single(preview.Products).Name);
+            source.Price = 725m;
+            using var conflict = await client.PostAsJsonAsync(path, new ProductImportRequest(preview.PreviewId));
+            Assert.Equal(HttpStatusCode.Conflict, conflict.StatusCode);
+            Assert.False(await db.Events.AnyAsync());
+            await using var connection = new Microsoft.Data.Sqlite.SqliteConnection("Data Source=:memory:");
+            await connection.OpenAsync();
+            var local = new LocalDbContextFactory(new DbContextOptionsBuilder<LocalCafeteriaDbContext>().UseSqlite(connection).Options);
+            await using var pos = local.CreateDbContext();
+            await pos.Database.EnsureCreatedAsync();
+            var catalog = new EfProductCatalogMaintenance(local);
+            var wake = new ManagementEventWakeSignal();
+            var importer = new ProductImportClient(client, wake, local, new Manager(), NullLogger<ProductImportClient>.Instance);
+            var denied = await importer.ImportAsync("cashier", catalog, _ => Task.FromResult(true));
+            Assert.Contains("authorize", denied.Message);
+            var cancelled = await importer.ImportAsync("manager", catalog, _ => Task.FromResult(false));
+            Assert.False(cancelled.Reload);
+            Assert.False(await db.Events.AnyAsync());
+            using var worker = new ManagementEventSyncWorker(new CafeteriaServicesClient(client), new(), local,
+                null!, null!, null!, wake, NullLogger<ManagementEventSyncWorker>.Instance);
+            var importing = importer.ImportAsync("manager", catalog, _ => Task.FromResult(true));
+            await wake.WaitAsync(TimeSpan.FromSeconds(5), default);
+            Assert.Equal(1, await worker.PullAndApplyAsync(default));
+            Assert.True((await importing).Reload);
+            Assert.Equal(725m, Assert.Single(await catalog.GetAllAsync()).Price);
+            Assert.Equal(0, (await Send((await Send(null)).PreviewId)).ImportEventsCreated);
+            var row = await db.Events.SingleAsync();
+            Assert.Equal(725m, JsonSerializer.Deserialize<ProductCatalogImportServiceEvent>(row.PayloadJson)!.Price);
+        }
+        finally { SqliteTestDatabase.Delete(file); }
+    }
+
+    private sealed class Manager : IManagerAuthorizationRegistry
+    {
+        public void Grant(OperatorIdentity manager) => throw new NotSupportedException();
+        public bool IsAuthorized(string userId) => userId == "manager";
+    }
+
+    private sealed class CatalogSource : ILegacyCafeteriaMigrationSource
+    {
+        public decimal Price { get; set; } = 700m;
+        public Task<IReadOnlyList<LegacyCafeteriaProductSnapshot>> ReadConfiguredProductsAsync(CancellationToken ct = default)
+            => Task.FromResult<IReadOnlyList<LegacyCafeteriaProductSnapshot>>(
+                [new(42, "LUNCH", "Lunch", Price), new(52, " fFp00", "Policy", 1), new(62, "OTHER", " lunch ", 2)]);
+        public Task<IReadOnlyList<LegacyCafeteriaProductSnapshot>> ReadProductsAsync(string connectionString,
+            CancellationToken ct = default) => throw new NotSupportedException();
+        public Task<LegacyCafeteriaMonthSnapshot> ReadMonthAsync(string connectionString, int year, int month,
+            DateTimeOffset throughAt, CancellationToken ct = default) => throw new NotSupportedException();
     }
 }

@@ -17,21 +17,20 @@ public sealed class EfCustomerReferenceCacheStatus(IDbContextFactory<LocalCafete
     public async Task<CustomerReferenceCacheStatus> GetAsync(CancellationToken cancellationToken = default)
     {
         await using var db = await factory.CreateDbContextAsync(cancellationToken);
-        var identifiers = await db.CustomerIdentifiers.AsNoTracking().Where(identifier => db.Customers.Any(customer => customer.Id == identifier.CustomerId && customer.IsActive && customer.IsEligibleForCredit)).ToListAsync(cancellationToken);
+        int identifierCount = await db.CustomerIdentifiers.CountAsync(identifier => db.Customers.Any(customer =>
+            customer.Id == identifier.CustomerId && customer.IsActive && customer.IsEligibleForCredit), cancellationToken);
         int employeeCount = await db.Customers.CountAsync(customer => customer.IsActive && customer.IsEligibleForCredit, cancellationToken);
-        var identifierCount = identifiers.Count;
-        var cacheUpdatedAtUtc = identifiers.Count == 0
-            ? (DateTimeOffset?)null
-            : identifiers.Max(x => x.UpdatedAt);
+        var completed = await db.EmployeeCacheRefresh.Where(row => row.Id == 1)
+            .Select(row => (DateTimeOffset?)row.CompletedAtUtc).SingleOrDefaultAsync(cancellationToken);
 
         lock (gate)
         {
             return new CustomerReferenceCacheStatus(
                 employeeCount,
                 identifierCount,
-                cacheUpdatedAtUtc,
+                completed ?? lastSuccessUtc,
                 lastAttemptUtc,
-                lastSuccessUtc,
+                completed ?? lastSuccessUtc,
                 lastError,
                 refreshInProgress)
             {

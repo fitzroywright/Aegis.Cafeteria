@@ -14,7 +14,8 @@ internal sealed class CacheStatusDialog : Form
     private readonly System.Windows.Forms.Timer progressTimer = new() { Interval = 500 };
     private bool readingStatus;
 
-    public CacheStatusDialog(ICustomerReferenceCacheStatus statusProvider, ReferenceDataRefreshService? refresh)
+    public CacheStatusDialog(ICustomerReferenceCacheStatus statusProvider, ReferenceDataRefreshService? refresh,
+        Func<bool> requiresSignIn, Func<bool> reconnect)
     {
         this.statusProvider = statusProvider;
         this.refresh = refresh;
@@ -49,6 +50,7 @@ internal sealed class CacheStatusDialog : Form
             buttons.Controls.Add(refreshButton);
             refreshButton.Click += (_, _) =>
             {
+                if (requiresSignIn() && !reconnect()) return;
                 refresh.StartBackgroundRefresh(DateOnly.FromDateTime(DateTime.Today));
                 refreshButton.Enabled = false;
                 progress.Visible = true;
@@ -59,7 +61,11 @@ internal sealed class CacheStatusDialog : Form
         Controls.Add(root);
         AcceptButton = close;
         Shown += async (_, _) => { progressTimer.Start(); await ReloadAsync(); };
-        progressTimer.Tick += async (_, _) => await ReloadAsync();
+        progressTimer.Tick += async (_, _) =>
+        {
+            refreshButton.Text = requiresSignIn() ? "Sign in" : "Refresh all";
+            await ReloadAsync();
+        };
         FormClosed += (_, _) => progressTimer.Dispose();
     }
 

@@ -154,6 +154,54 @@ public sealed class ServicesOperatorAuthenticatorTests
         Assert.True(response.IsSuccessStatusCode);
     }
 
+    [Fact]
+    public async Task ExpiredSessionRequiresSignInUntilNewTokenIsIssued()
+    {
+        var session = new PosServicesSession();
+        session.Set("expired", DateTimeOffset.UtcNow.AddMinutes(-1));
+        Assert.True(session.RequiresSignIn);
+        Assert.Null(session.Token);
+        var release = new TaskCompletionSource(TaskCreationOptions.RunContinuationsAsynchronously);
+        session.StartSignIn(async () =>
+        {
+            await release.Task;
+            session.Set("fresh", DateTimeOffset.UtcNow.AddMinutes(5));
+        });
+        Assert.False(session.RequiresSignIn);
+        release.SetResult();
+        using var client = new HttpClient(new PosServicesTokenHandler(session)
+        {
+            InnerHandler = new StubHandler(request =>
+            {
+                Assert.Equal("fresh", Assert.Single(request.Headers.GetValues("X-Aegis-POS-Token")));
+                return new HttpResponseMessage(HttpStatusCode.OK);
+            })
+        });
+        using var response = await client.GetAsync("https://localhost/api/reference/customers/batch");
+        Assert.False(session.RequiresSignIn);
+        Assert.True(response.IsSuccessStatusCode);
+    }
+
+    [Theory]
+    [InlineData(false)]
+    [InlineData(true)]
+    public async Task RejectedReferenceRequestOnlyInvalidatesItsOwnToken(bool replaced)
+    {
+        var session = new PosServicesSession();
+        session.Set("first", DateTimeOffset.UtcNow.AddMinutes(5));
+        using var client = new HttpClient(new PosServicesTokenHandler(session)
+        {
+            InnerHandler = new StubHandler(_ =>
+            {
+                if (replaced) session.Set("second", DateTimeOffset.UtcNow.AddMinutes(5));
+                return new HttpResponseMessage(HttpStatusCode.Unauthorized);
+            })
+        });
+        await Assert.ThrowsAsync<HttpRequestException>(() => client.GetAsync("https://localhost/api/reference/holidays"));
+        Assert.Equal(!replaced, session.RequiresSignIn);
+        Assert.Equal(replaced ? "second" : null, session.Token);
+    }
+
     private static ServicesOperatorAuthenticator CreateAuthenticator(
         Func<HttpRequestMessage, HttpResponseMessage> responder)
     {

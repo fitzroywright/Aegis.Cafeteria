@@ -1,6 +1,7 @@
 namespace Aegis.Cafeteria.UI.Linux;
 
 using Aegis.Cafeteria.Application.Abstractions;
+using Aegis.Cafeteria.Infrastructure.Services;
 using Aegis.Cafeteria.Presentation;
 
 using Avalonia.Controls;
@@ -12,10 +13,10 @@ public sealed class ProductMaintenanceWindow : Window
     private readonly ListBox productList = new() { MinHeight = 320 };
     private readonly TextBox productName = new() { PlaceholderText = "Product name" };
     private readonly TextBox productPrice = new() { PlaceholderText = "Price" };
-    private readonly TextBlock status = new();
+    private readonly TextBlock status = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private IReadOnlyList<ProductCatalogItem> currentProducts = Array.Empty<ProductCatalogItem>();
 
-    public ProductMaintenanceWindow(IProductCatalogMaintenance products)
+    public ProductMaintenanceWindow(IProductCatalogMaintenance products, ProductImportClient? importer, string manager)
     {
         this.products = products;
 
@@ -23,13 +24,13 @@ public sealed class ProductMaintenanceWindow : Window
         Width = 720;
         Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Content = BuildLayout();
+        Content = BuildLayout(importer, manager);
 
         Opened += async (_, _) => await LoadProductsAsync();
         this.productList.SelectionChanged += (_, _) => LoadSelection();
     }
 
-    private Control BuildLayout()
+    private Control BuildLayout(ProductImportClient? importer, string manager)
     {
         Grid root = new()
         {
@@ -66,6 +67,26 @@ public sealed class ProductMaintenanceWindow : Window
         buttons.Children.Add(add);
         buttons.Children.Add(save);
         buttons.Children.Add(delete);
+        Button import = new() { Content = "Import", IsEnabled = importer != null };
+        import.Click += async (_, _) =>
+        {
+            if (importer is null) return;
+            root.IsEnabled = false;
+            status.Text = "Loading products...";
+            try
+            {
+                var result = await importer.ImportAsync(manager, products, message =>
+                    IsVisible ? new ConfirmWindow("Import", message).ShowDialog<bool>(this) : Task.FromResult(false));
+                status.Text = result.Message;
+                if (result.Reload && IsVisible) await LoadProductsAsync();
+            }
+            catch (Exception)
+            {
+                status.Text = "Reopen Price Maintenance to check the catalog.";
+            }
+            finally { root.IsEnabled = true; }
+        };
+        buttons.Children.Add(import);
         Grid.SetRow(buttons, 2);
         root.Children.Add(buttons);
 

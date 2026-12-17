@@ -10,6 +10,11 @@ internal static class MigrationEndpoints
 {
     internal static void Map(WebApplication app)
     {
+        // Managers may only import the server's configured catalog. Arbitrary migration
+        // payloads remain behind the separate cutover switch below.
+        app.MapPost("/api/management/products/import", ImportConfiguredProductsAsync)
+            .RequireAuthorization("CafeteriaManagement");
+
         if (!app.Configuration.GetValue("Migration:Enabled", false))
             return;
 
@@ -20,11 +25,46 @@ internal static class MigrationEndpoints
             .RequireAuthorization("CafeteriaManagement");
     }
 
-    private static async Task<IResult> ImportProductsAsync(
+    private static async Task<IResult> ImportConfiguredProductsAsync(ProductImportRequest request,
+        HttpContext http, ServiceEventStore store, ILogger<ServiceEventStore> logger, CancellationToken ct)
+    {
+        try
+        {
+            var source = http.RequestServices.GetRequiredService<ILegacyCafeteriaMigrationSource>();
+            var rows = await source.ReadConfiguredProductsAsync(ct);
+            var items = rows.Where(p => !LunchItemCode.IsReserved(p.Code))
+                .Select(p => new ProductMigrationItem(p.ProductId, p.Code, p.Name, p.Price)).ToArray();
+            var products = ImportableProducts(items)
+                .Select(p => new LegacyCafeteriaProductSnapshot(p.ProductId, p.Code.Trim(), p.Name.Trim(), p.Price))
+                .ToArray();
+            string previewId = Convert.ToHexString(SHA256.HashData(System.Text.Json.JsonSerializer.SerializeToUtf8Bytes(products)));
+            if (request.PreviewId is null)
+                return Results.Ok(new ProductImportResult(previewId, products, 0, []));
+            if (request.PreviewId != previewId)
+                return Results.Conflict();
+
+            return await ImportProductsCoreAsync(new(items), http, store, ct, previewId);
+        }
+        catch (Exception ex) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError(ex, "Could not import the configured product catalog");
+            return Results.Problem("Product import could not finish. Check the Services logs and retry.");
+        }
+    }
+
+    private static ProductMigrationItem[] ImportableProducts(IReadOnlyList<ProductMigrationItem> products)
+        => products.Where(item => item.ProductId > 0 && !string.IsNullOrWhiteSpace(item.Name) && item.Price >= 0m)
+            .DistinctBy(item => item.Name.Trim(), StringComparer.OrdinalIgnoreCase).ToArray();
+
+    private static Task<IResult> ImportProductsAsync(
         ProductMigrationRequest request,
         HttpContext http,
         ServiceEventStore store,
         CancellationToken ct)
+        => ImportProductsCoreAsync(request, http, store, ct, null);
+
+    private static async Task<IResult> ImportProductsCoreAsync(ProductMigrationRequest request,
+        HttpContext http, ServiceEventStore store, CancellationToken ct, string? previewId)
     {
         int[] reservedProductIndexes = request.Products
             .Select((item, index) => (item, index))
@@ -41,15 +81,7 @@ internal static class MigrationEndpoints
         string actor = CafeteriaActor.Require(http);
         DateTimeOffset importedAt = DateTimeOffset.UtcNow;
 
-        ProductMigrationItem[] importable = request.Products
-            .Where(item => item.ProductId > 0)
-            .Where(item => !string.IsNullOrWhiteSpace(item.Name))
-            .Where(item => item.Price >= 0m)
-            .GroupBy(
-                item => item.Name.Trim(),
-                StringComparer.OrdinalIgnoreCase)
-            .Select(group => group.First())
-            .ToArray();
+        ProductMigrationItem[] importable = ImportableProducts(request.Products);
 
         int created = 0;
         int existing = 0;
@@ -83,6 +115,9 @@ internal static class MigrationEndpoints
 
             created++;
         }
+
+        if (previewId != null)
+            return Results.Ok(new ProductImportResult(previewId, [], created, importable.Select(ProductOperationId).ToArray()));
 
         return Results.Ok(new
         {

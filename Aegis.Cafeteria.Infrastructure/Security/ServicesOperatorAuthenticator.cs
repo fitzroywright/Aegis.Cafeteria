@@ -12,6 +12,23 @@ public sealed class PosServicesSession
     private DateTimeOffset expiresAt;
     private Task<string?> signIn = Task.FromResult<string?>(null);
 
+    public bool RequiresSignIn
+    {
+        get
+        {
+            lock (syncRoot)
+                return signIn.IsCompleted && (token is null || expiresAt <= DateTimeOffset.UtcNow);
+        }
+    }
+
+    internal void RejectToken(string? rejected)
+    {
+        lock (syncRoot)
+        {
+            if (token == rejected) token = null;
+        }
+    }
+
     public void StartSignIn(Func<Task> authenticate)
     {
         lock (syncRoot)
@@ -76,9 +93,12 @@ public sealed class PosServicesTokenHandler(PosServicesSession session) : Delega
     protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
     {
         bool reference = request.RequestUri!.AbsolutePath.Contains("/api/reference/", StringComparison.OrdinalIgnoreCase);
-        string? failure = reference ? await session.WaitForSignInAsync(cancellationToken) : null;
+        bool import = request.RequestUri.AbsolutePath.EndsWith("/api/management/products/import", StringComparison.OrdinalIgnoreCase);
+        string? failure = reference || import ? await session.WaitForSignInAsync(cancellationToken) : null;
 
         string? token = session.Token;
+        if (import && string.IsNullOrWhiteSpace(token))
+            throw new HttpRequestException("Sign in to import products.", null, HttpStatusCode.Unauthorized);
         if (reference && string.IsNullOrWhiteSpace(token))
             throw new CafeteriaServicesAuthenticationException(
                 failure ?? "No active Cafeteria Services session. Sign in again.");
@@ -89,8 +109,11 @@ public sealed class PosServicesTokenHandler(PosServicesSession session) : Delega
         }
 
         HttpResponseMessage response = await base.SendAsync(request, cancellationToken);
+        if (import && response.StatusCode == HttpStatusCode.Unauthorized)
+            session.RejectToken(token);
         if (reference && response.StatusCode == HttpStatusCode.Unauthorized)
         {
+            session.RejectToken(token);
             response.Dispose();
             throw new HttpRequestException("Cafeteria Services rejected the POS session (401). Sign in again and retry the refresh.",
                 null, HttpStatusCode.Unauthorized);

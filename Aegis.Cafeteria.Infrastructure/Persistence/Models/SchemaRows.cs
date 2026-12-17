@@ -1,5 +1,11 @@
 namespace Aegis.Cafeteria.Infrastructure.Persistence.Models;
 
+public sealed class EmployeeCacheRefreshRow
+{
+    public int Id { get; set; }
+    public DateTimeOffset CompletedAtUtc { get; set; }
+}
+
 public sealed class LocalSchemaInfoRow
 {
     public int Id { get; set; } = 1;

@@ -1,6 +1,7 @@
 namespace Aegis.Cafeteria.UI;
 
 using Aegis.Cafeteria.Application.Abstractions;
+using Aegis.Cafeteria.Infrastructure.Services;
 
 public sealed class CafeteriaAdministrationDialog : Form
 {
@@ -15,15 +16,19 @@ public sealed class CafeteriaAdministrationDialog : Form
     private static readonly Color DeleteRed = Color.FromArgb(166, 54, 56);
 
     private readonly IProductCatalogMaintenance products;
+    private readonly ProductImportClient? importer;
+    private readonly string manager;
     private readonly BindingSource productSource = new();
     private readonly DataGridView productGrid = new();
 
     public CafeteriaAdministrationDialog
     (
-        IProductCatalogMaintenance products
+        IProductCatalogMaintenance products, ProductImportClient? importer, string manager
     )
     {
         this.products = products;
+        this.importer = importer;
+        this.manager = manager;
 
         AutoScaleMode = AutoScaleMode.Dpi;
         BackColor = PageBackground;
@@ -214,6 +219,39 @@ public sealed class CafeteriaAdministrationDialog : Form
         actions.Controls.Add(add);
         actions.Controls.Add(save);
         actions.Controls.Add(delete);
+        Button import = new();
+        ConfigureActionButton(import, "Import", HeaderBlue, 100);
+        import.Enabled = importer != null;
+        import.Click += async (_, _) =>
+        {
+            if (importer is null) return;
+            actions.Enabled = false;
+            productGrid.Enabled = false;
+            import.Text = "Loading...";
+            try
+            {
+                var result = await importer.ImportAsync(manager, products, message =>
+                    Task.FromResult(!IsDisposed && MessageBox.Show(this, message, "Import",
+                        MessageBoxButtons.YesNo, MessageBoxIcon.Question, MessageBoxDefaultButton.Button2) == DialogResult.Yes));
+                if (IsDisposed) return;
+                if (result.Reload) await LoadProductsAsync();
+                if (!IsDisposed) MessageBox.Show(this, result.Message, "Import");
+            }
+            catch (Exception)
+            {
+                if (!IsDisposed) MessageBox.Show(this, "Reopen Price Maintenance to check the catalog.", "Import");
+            }
+            finally
+            {
+                if (!IsDisposed)
+                {
+                    import.Text = "Import";
+                    actions.Enabled = true;
+                    productGrid.Enabled = true;
+                }
+            }
+        };
+        actions.Controls.Add(import);
 
         layout.Controls.Add(titleArea, 0, 0);
         layout.Controls.Add(this.productGrid, 0, 1);

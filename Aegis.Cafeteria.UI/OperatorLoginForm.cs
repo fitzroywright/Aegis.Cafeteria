@@ -12,6 +12,7 @@ public sealed class OperatorLoginForm : Form
 
     private readonly IOperatorAuthenticator authenticator;
     private readonly IOperatorSession session;
+    private readonly OperatorIdentity? reconnectOperator;
     private readonly ILogger<OperatorLoginForm> logger;
     private readonly Action<string, string?>? showStartupProgress;
     private readonly Action? hideStartupProgress;
@@ -27,10 +28,12 @@ public sealed class OperatorLoginForm : Form
         , ILogger<OperatorLoginForm> logger
         , Action<string, string?>? showStartupProgress = null
         , Action? hideStartupProgress = null
+        , OperatorIdentity? reconnectOperator = null
     )
     {
         this.authenticator = authenticator;
         this.session = session;
+        this.reconnectOperator = reconnectOperator;
         this.logger = logger;
         this.showStartupProgress = showStartupProgress;
         this.hideStartupProgress = hideStartupProgress;
@@ -87,6 +90,13 @@ public sealed class OperatorLoginForm : Form
 
         Label userLabel = new() { AutoSize = true, ForeColor = BodyText, Location = new Point(40, 235), Text = "Username" };
         userName.Location = new Point(40, 257);
+        if (reconnectOperator != null)
+        {
+            title.Text = "Reconnect to Cafeteria Services";
+            detail.Text = "Enter your password to resume online updates.";
+            userName.Text = reconnectOperator.UserId;
+            userName.ReadOnly = true;
+        }
         Label passwordLabel = new() { AutoSize = true, ForeColor = BodyText, Location = new Point(40, 300), Text = "Password" };
         password.Location = new Point(40, 322);
         signIn.Location = new Point(40, 370);
@@ -111,7 +121,8 @@ public sealed class OperatorLoginForm : Form
     private void OnLoginShown(object? sender, EventArgs e)
     {
         RestoreLoginWindow();
-        userName.Focus();
+        if (reconnectOperator is null) userName.Focus();
+        else password.Focus();
     }
 
     private async Task SignInAsync()
@@ -141,7 +152,8 @@ public sealed class OperatorLoginForm : Form
                 return;
             }
 
-            session.SignIn(identity);
+            if (reconnectOperator is null)
+                session.SignIn(identity);
             this.showStartupProgress?.Invoke
             (
                   "Operator signed in."

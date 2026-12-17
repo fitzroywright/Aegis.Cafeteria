@@ -38,6 +38,10 @@ public sealed class PersistenceInitializer(
             await UpgradeSchemaIfRequiredAsync(db, ct);
             await ValidateExistingDatabaseIsCurrentAsync(db, ct);
             await EnsureCustomerDirectoryColumnsAsync(db, ct);
+            await db.Database.ExecuteSqlRawAsync("""
+                CREATE TABLE IF NOT EXISTS EmployeeCacheRefresh (
+                    Id INTEGER PRIMARY KEY, CompletedAtUtc TEXT NOT NULL)
+                """, ct);
             await EnsureOrderIdentificationColumnsAsync(db, ct);
             await EnsureExternalLedgerOutboxIdentificationColumnsAsync(db, ct);
         }

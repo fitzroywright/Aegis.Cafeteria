@@ -143,6 +143,8 @@ public sealed class EfWorkforceReferenceCache(IDbContextFactory<LocalCafeteriaDb
         }
 
         await db.SaveChangesAsync(cancellationToken);
+        if (previouslyRefreshedIds is null)
+            await RecordCompletionAsync(db, cancellationToken);
         await tx.CommitAsync(cancellationToken);
     }
 
@@ -162,8 +164,16 @@ public sealed class EfWorkforceReferenceCache(IDbContextFactory<LocalCafeteriaDb
                 .SetProperty(customer => customer.UpdatedAt, now), cancellationToken);
             await db.CustomerIdentifiers.Where(identifier => chunk.Contains(identifier.CustomerId)).ExecuteDeleteAsync(cancellationToken);
         }
+        await RecordCompletionAsync(db, cancellationToken);
         await tx.CommitAsync(cancellationToken);
     }
+
+    // Commit freshness with the full roster, never with an intermediate batch.
+    private static Task RecordCompletionAsync(LocalCafeteriaDbContext db, CancellationToken ct)
+        => db.Database.ExecuteSqlInterpolatedAsync($"""
+            INSERT INTO EmployeeCacheRefresh (Id, CompletedAtUtc) VALUES (1, {DateTimeOffset.UtcNow})
+            ON CONFLICT(Id) DO UPDATE SET CompletedAtUtc = excluded.CompletedAtUtc
+            """, ct);
 
     public async Task ReplaceHolidaysAsync(int year, int month, IReadOnlyCollection<DateOnly> holidays, CancellationToken cancellationToken = default)
     {

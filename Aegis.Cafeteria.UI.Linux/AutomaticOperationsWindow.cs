@@ -106,7 +106,7 @@ public sealed class AutomaticOperationsWindow : Window
                 catch (Exception exception)
                 {
                     this.status.Foreground = Brushes.Firebrick;
-                    this.status.Text = exception.GetBaseException().Message;
+                    this.status.Text = exception is TimeoutException ? exception.Message : exception.GetBaseException().Message;
                 }
                 finally
                 {

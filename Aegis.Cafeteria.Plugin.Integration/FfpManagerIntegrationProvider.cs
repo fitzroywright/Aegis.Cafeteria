@@ -464,7 +464,9 @@ public sealed class FfpManagerIntegrationProvider :
         return result.Distinct().ToArray();
     }
 
-    private string ResolveConnectionString()
+    private string ResolveConnectionString() => ResolveConnectionString(configuration);
+
+    internal static string ResolveConnectionString(IConfiguration configuration)
     {
         string? value = FirstNonBlank(
             configuration["IntegrationPlugin:ConnectionString"],
