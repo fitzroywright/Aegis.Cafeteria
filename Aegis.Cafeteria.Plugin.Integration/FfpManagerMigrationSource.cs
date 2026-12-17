@@ -31,8 +31,9 @@ public sealed class FfpManagerMigrationSource : ILegacyCafeteriaMigrationSource
                 , ISNULL(Price, 0) AS Price
             FROM dbo.LunchItems
             CROSS APPLY (VALUES (ISNULL(CONVERT(nvarchar(max), Code), N'') COLLATE Latin1_General_100_BIN2)) AS source(CodeText)
-            WHERE SUBSTRING(source.CodeText, PATINDEX(@firstNonWhitespace, source.CodeText), 3)
-                NOT LIKE N'[Ff][Ff][Pp]'
+            WHERE IsActive = 1
+              AND SUBSTRING(source.CodeText, PATINDEX(@firstNonWhitespace, source.CodeText), 3)
+                  NOT LIKE N'[Ff][Ff][Pp]'
             ORDER BY ID;
             """;
 

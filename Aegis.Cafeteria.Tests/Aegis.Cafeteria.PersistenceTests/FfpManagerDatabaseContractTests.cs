@@ -44,6 +44,7 @@ public sealed class FfpManagerDatabaseContractTests
             ["LunchItems"] =
             [
                 "ID",
+                "IsActive",
                 "Code",
                 "Name",
                 "Price",
