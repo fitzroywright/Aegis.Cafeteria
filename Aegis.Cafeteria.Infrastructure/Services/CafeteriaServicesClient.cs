@@ -30,8 +30,10 @@ public sealed record MonthOperationResult
     , decimal? FinalEmployeeAmountDue
 );
 
-public sealed class CafeteriaServicesClient(HttpClient http)
+public sealed class CafeteriaServicesClient(HttpClient http, IHttpClientFactory? clientFactory = null)
 {
+    internal const string MonthOpeningClient = "Cafeteria.MonthOpening";
+
     public async Task<IReadOnlyList<CafeteriaServiceEventEnvelope>> GetEventsAsync
     (
           long afterSequence
@@ -113,11 +115,22 @@ public sealed class CafeteriaServicesClient(HttpClient http)
         int month,
         CancellationToken cancellationToken = default)
     {
-        return await SendForResultAsync<MonthOperationResult>(
-            HttpMethod.Post,
-            $"api/month-opening/run?year={year}&month={month}",
-            new { },
-            cancellationToken);
+        using HttpClient? dedicated = clientFactory?.CreateClient(MonthOpeningClient);
+        try
+        {
+            return await SendForResultAsync<MonthOperationResult>(
+                HttpMethod.Post,
+                $"api/month-opening/run?year={year}&month={month}",
+                new { },
+                cancellationToken,
+                dedicated);
+        }
+        catch (OperationCanceledException ex) when (!cancellationToken.IsCancellationRequested && ex.InnerException is TimeoutException)
+        {
+            throw new TimeoutException(
+                $"Month opening for {year:D4}-{month:D2} timed out. Some allocations may have been saved. " +
+                "Check Monthly Allocations before retrying. Retry Month Opening skips existing allocations.", ex);
+        }
     }
 
     public async Task<MonthOperationResult> RecalculateMonthAsync(
@@ -191,13 +204,14 @@ public sealed class CafeteriaServicesClient(HttpClient http)
         HttpMethod method,
         string path,
         object body,
-        CancellationToken cancellationToken)
+        CancellationToken cancellationToken,
+        HttpClient? client = null)
     {
         using HttpRequestMessage request = new(method, path)
         {
             Content = JsonContent.Create(body)
         };
-        using HttpResponseMessage response = await http.SendAsync(request, cancellationToken);
+        using HttpResponseMessage response = await (client ?? http).SendAsync(request, cancellationToken);
         if (!response.IsSuccessStatusCode)
         {
             throw await CreateServiceExceptionAsync(response, cancellationToken);

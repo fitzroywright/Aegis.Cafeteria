@@ -117,6 +117,12 @@ public static class CafeteriaInfrastructure
     {
         services.AddHttpClient<ServicesOperatorAuthenticator>(client => ConfigureServicesHttpClient(client, options));
         services.AddHttpClient<CafeteriaServicesClient>(client => ConfigureServicesHttpClient(client, options)).AddHttpMessageHandler<PosServicesTokenHandler>();
+        services.AddHttpClient(CafeteriaServicesClient.MonthOpeningClient, client =>
+        {
+            ConfigureServicesHttpClient(client, options);
+            // Month opening reads the full workforce and persists each allocation separately.
+            client.Timeout = TimeSpan.FromSeconds(Math.Max(180, options.RequestTimeoutSeconds));
+        }).AddHttpMessageHandler<PosServicesTokenHandler>();
         services.AddHttpClient<CafeteriaManagementClient>(client => ConfigureServicesHttpClient(client, options)).AddHttpMessageHandler<PosServicesTokenHandler>();
         services.AddSingleton<ManagementEventWakeSignal>();
         services.AddHostedService<ManagementEventSyncWorker>();

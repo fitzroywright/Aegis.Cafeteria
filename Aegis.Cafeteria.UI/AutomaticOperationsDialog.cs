@@ -149,6 +149,11 @@ public sealed class AutomaticOperationsDialog : Form
                     this.status.Text = $"Running {caption}...";
                     await action();
                 }
+                catch (TimeoutException exception)
+                {
+                    this.status.ForeColor = Color.Firebrick;
+                    this.status.Text = exception.Message;
+                }
                 catch (Exception exception)
                 {
                     this.status.ForeColor = Color.Firebrick;
