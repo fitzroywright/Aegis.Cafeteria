@@ -116,6 +116,7 @@ public sealed class MainForm : Form
     };
 
     private CustomerAccountView? currentCustomer;
+    private readonly CustomerRefreshState customerRefresh = new();
     private bool customerDetailsLoaded;
     private readonly BindingSource transactionSource = new();
     private readonly BindingSource productSource = new();
@@ -989,8 +990,9 @@ public sealed class MainForm : Form
     {
         using var dialog = new CustomerSearchDialog(this.identification);
         if (dialog.ShowDialog(this) != DialogResult.OK || dialog.SelectedCustomer is null) return;
+        long lookupRequest = this.customerRefresh.BeginLookup();
         var account = await Task.Run(() => this.identification.LoadAsync(dialog.SelectedCustomer.CustomerId));
-        if (account is not null) ShowCustomer(account);
+        if (account is not null && this.customerRefresh.IsCurrentLookup(lookupRequest)) ShowCustomer(account);
     }
 
     private async Task IdentifyAsync()
@@ -1007,8 +1009,10 @@ public sealed class MainForm : Form
         try
         {
             UseWaitCursor = true;
+            long lookupRequest = this.customerRefresh.BeginLookup();
             Stopwatch stepTimer = Stopwatch.StartNew();
             var result = await Task.Run(() => this.identification.ResolveAsync(value, 50));
+            if (!this.customerRefresh.IsCurrentLookup(lookupRequest)) return;
             this.logger.LogInformation("PERF UI Identify resolve {ElapsedMilliseconds} ms", stepTimer.ElapsedMilliseconds);
             CustomerAccountView? account = result.Account;
 
@@ -1018,6 +1022,7 @@ public sealed class MainForm : Form
                 if (chosen is null) return;
                 stepTimer.Restart();
                 account = await Task.Run(() => this.identification.LoadAsync(chosen.CustomerId));
+                if (!this.customerRefresh.IsCurrentLookup(lookupRequest)) return;
                 this.logger.LogInformation("PERF UI Identify selected-customer load {ElapsedMilliseconds} ms CustomerId={CustomerId}", stepTimer.ElapsedMilliseconds, chosen.CustomerId);
             }
 
@@ -1058,8 +1063,11 @@ public sealed class MainForm : Form
         return dialog.ShowDialog(this) == DialogResult.OK ? dialog.SelectedCustomer : null;
     }
 
-    private void ShowCustomer(CustomerAccountView account)
+    private void ShowCustomer(CustomerAccountView account, bool refresh = false)
     {
+        if (IsDisposed || Disposing) return;
+        if (!refresh) this.customerRefresh.ChangeSelection();
+        long historyRequest = this.customerRefresh.BeginHistory();
         RegisterActivity();
         this.currentCustomer = account;
         this.customerDetailsLoaded = account.Customer.IsCashCustomer;
@@ -1147,7 +1155,7 @@ public sealed class MainForm : Form
         CustomerPaymentEligibility paymentEligibility = CustomerPaymentPolicy.Evaluate(account);
         this.customerPaymentButton.Enabled = paymentEligibility.Allowed;
         UpdateCheckoutState();
-        _ = LoadCustomerDetailsAsync(account);
+        _ = LoadCustomerDetailsAsync(account, historyRequest);
     }
 
     private void InitializeCustomerDisplay()
@@ -1171,8 +1179,26 @@ public sealed class MainForm : Form
             this.customerDisplayScreen.Bounds);
     }
 
-    private async Task LoadCustomerDetailsAsync(CustomerAccountView account)
+    private void ShowCustomerDisplay(CustomerAccountView account, IReadOnlyList<CustomerMonthlyTransactionView> history)
     {
+        if (this.customerDisplay is null || this.customerDisplayScreen is null) return;
+        this.customerDisplay.PlaceOn(this.customerDisplayScreen);
+        this.customerDisplay.ShowCustomer(account, history, account.Period.Year, account.Period.Month);
+        if (!this.customerDisplay.Visible) this.customerDisplay.Show();
+        this.customerDisplay.BringToFront();
+    }
+
+    private async Task LoadCustomerDetailsAsync(CustomerAccountView account, long historyRequest)
+    {
+        try
+        {
+            ShowCustomerDisplay(account, account.Transactions);
+        }
+        catch (Exception ex)
+        {
+            this.logger.LogWarning(ex, "Could not display customer summary for {CustomerId}", account.Customer.Id);
+        }
+
         try
         {
             Stopwatch detailTimer = Stopwatch.StartNew();
@@ -1184,11 +1210,9 @@ public sealed class MainForm : Form
                     account.Period.Month));
             this.logger.LogInformation("PERF UI CustomerDetails query {ElapsedMilliseconds} ms CustomerId={CustomerId} Count={Count}", detailTimer.ElapsedMilliseconds, account.Customer.Id, history.Count);
 
-            if (this.currentCustomer?.Customer.Id != account.Customer.Id) return;
-
             void ApplyDetails()
             {
-                if (this.currentCustomer?.Customer.Id != account.Customer.Id) return;
+                if (IsDisposed || Disposing || !this.customerRefresh.IsCurrentHistory(historyRequest)) return;
 
                 this.currentCustomer = account with { Transactions = history };
                 this.customerDetailsLoaded = true;
@@ -1214,11 +1238,7 @@ public sealed class MainForm : Form
                     employeeCardColumn.HeaderText = CafeteriaDisplayText.EmployeeCard;
                 SyncGridHeaderAlignment(this.transactions);
 
-                if (this.customerDisplay is null || this.customerDisplayScreen is null) return;
-                this.customerDisplay.PlaceOn(this.customerDisplayScreen);
-                this.customerDisplay.ShowCustomer(account, history, account.Period.Year, account.Period.Month);
-                if (!this.customerDisplay.Visible) this.customerDisplay.Show();
-                this.customerDisplay.BringToFront();
+                ShowCustomerDisplay(account, history);
             }
 
             detailTimer.Restart();
@@ -1460,21 +1480,13 @@ public sealed class MainForm : Form
             RefreshCart();
             this.logger.LogInformation("PERF UI Checkout cart reset/bind {ElapsedMilliseconds} ms", checkoutStep.ElapsedMilliseconds);
 
-            if (!this.currentCustomer.Customer.IsCashCustomer)
+            if (this.currentCustomer?.Customer.Id == checkoutCustomerId && !this.currentCustomer.Customer.IsCashCustomer)
             {
-                int customerId = this.currentCustomer.Customer.Id;
                 checkoutStep.Restart();
-                CustomerAccountView? refreshed = await Task.Run(() => this.identification.LoadAsync(customerId));
-                this.logger.LogInformation("PERF UI Checkout customer reload {ElapsedMilliseconds} ms CustomerId={CustomerId}", checkoutStep.ElapsedMilliseconds, customerId);
-                this.currentCustomer = refreshed;
-                if (refreshed is not null)
-                {
-                    checkoutStep.Restart();
-                    ShowCustomer(refreshed);
-                    this.logger.LogInformation("PERF UI Checkout ShowCustomer {ElapsedMilliseconds} ms CustomerId={CustomerId}", checkoutStep.ElapsedMilliseconds, customerId);
-                }
+                await RefreshCustomerAsync(checkoutCustomerId);
+                this.logger.LogInformation("PERF UI Checkout customer reload {ElapsedMilliseconds} ms CustomerId={CustomerId}", checkoutStep.ElapsedMilliseconds, checkoutCustomerId);
             }
-            else
+            else if (this.currentCustomer?.Customer.Id == checkoutCustomerId)
             {
                 ShowCustomer(CashCustomerAccountViewFactory.Create(DateOnly.FromDateTime(DateTime.Today)));
             }
@@ -1575,9 +1587,7 @@ public sealed class MainForm : Form
             string paymentMethod = dialog.PaymentMethod;
             string? reference = dialog.Reference;
             await Task.Run(() => this.customerPayments.RecordAsync(account, amount, paymentMethod, operatorId, reference));
-            int customerId = account.Customer.Id;
-            var refreshed = await Task.Run(() => this.identification.LoadAsync(customerId));
-            if (refreshed is not null) ShowCustomer(refreshed);
+            await RefreshCustomerAsync(account.Customer.Id);
             this.posStatus.Text = $"Customer payment recorded: {dialog.Amount:C2}";
             this.posStatus.ForeColor = Green;
         }
@@ -1593,34 +1603,31 @@ public sealed class MainForm : Form
         }
     }
 
-    private Task OnCustomerAccountChangedAsync(int customerId)
+    private async Task RefreshCustomerAsync(int customerId)
     {
-        if (this.currentCustomer?.Customer.Id != customerId || IsDisposed || Disposing)
-            return Task.CompletedTask;
-
-        _ = Task.Run(async () =>
+        if (IsDisposed || Disposing || this.currentCustomer?.Customer.Id != customerId) return;
+        long request = this.customerRefresh.BeginRefresh();
+        CustomerAccountView? refreshed = await Task.Run(() => this.identification.LoadAsync(customerId));
+        if (IsDisposed || Disposing || !this.customerRefresh.IsCurrentRefresh(request)) return;
+        if (refreshed is null)
         {
-            try
-            {
-                CustomerAccountView? refreshed = await this.identification.LoadAsync(customerId);
-                if (refreshed is null || IsDisposed || Disposing) return;
+            this.logger.LogWarning("No account returned while refreshing customer {CustomerId}", customerId);
+            return;
+        }
+        ShowCustomer(refreshed with { Identification = this.currentCustomer?.Identification }, refresh: true);
+    }
 
-                BeginInvoke((Action)(() =>
-                {
-                    if (this.currentCustomer?.Customer.Id == customerId)
-                        ShowCustomer(refreshed with { Identification = currentCustomer?.Identification });
-                }));
-            }
-            catch (Exception exception)
-            {
-                this.logger.LogWarning(
-                    exception,
-                    "Could not refresh displayed customer {CustomerId}",
-                    customerId);
-            }
-        });
-
-        return Task.CompletedTask;
+    private async Task OnCustomerAccountChangedAsync(int customerId)
+    {
+        if (IsDisposed || Disposing || !IsHandleCreated) return;
+        try
+        {
+            await InvokeAsync(async _ => await RefreshCustomerAsync(customerId));
+        }
+        catch (Exception exception)
+        {
+            this.logger.LogWarning(exception, "Could not refresh displayed customer {CustomerId}", customerId);
+        }
     }
 
     private async Task RefundSelectedAsync()
@@ -1661,10 +1668,7 @@ public sealed class MainForm : Form
 
             if (!accountBeforeRefund.Customer.IsCashCustomer)
             {
-                CustomerAccountView? refreshed = await Task.Run(
-                    () => this.identification.LoadAsync(accountBeforeRefund.Customer.Id));
-                this.currentCustomer = refreshed;
-                if (refreshed is not null) ShowCustomer(refreshed);
+                await RefreshCustomerAsync(accountBeforeRefund.Customer.Id);
             }
             this.posStatus.Text = $"● Refund completed by {manager.UserId}";
             this.posStatus.ForeColor = Color.DarkOrange;
@@ -1773,6 +1777,7 @@ public sealed class MainForm : Form
 
     private void ClearCustomer()
     {
+        this.customerRefresh.ChangeSelection();
         this.currentCustomer = null;
         this.customerDetailsLoaded = false;
         UpdateRecentTransactionsVisibility();
