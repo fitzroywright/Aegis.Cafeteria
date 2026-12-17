@@ -38,10 +38,11 @@ internal static class MonthOpeningEndpoints
         }
     }
 
-    private static async Task<IResult> RetryMonthCloseAsync(
+    internal static async Task<IResult> RetryMonthCloseAsync(
         int? year,
         int? month,
         MonthClosingWorker worker,
+        ILogger<MonthClosingWorker> logger,
         CancellationToken ct)
     {
         DateTime previous = new DateTime(DateTime.Today.Year, DateTime.Today.Month, 1).AddMonths(-1);
@@ -58,9 +59,17 @@ internal static class MonthOpeningEndpoints
             MonthCloseResult result = await worker.EnsureClosedAsync(selectedYear, selectedMonth, ct);
             return Results.Ok(result);
         }
-        catch (InvalidOperationException exception)
+        catch (MonthCloseConflictException exception)
         {
             return Results.Conflict(new { error = exception.Message });
+        }
+        catch (Exception exception) when (!ct.IsCancellationRequested)
+        {
+            logger.LogError(exception, "Manual month close failed for {Year}-{Month:D2}", selectedYear, selectedMonth);
+            return Results.Text(
+                $"Could not confirm month close for {selectedYear:D4}-{selectedMonth:D2}. Retry Month Close. " +
+                "If it fails again, ask support to check the Cafeteria Services logs for this period.",
+                statusCode: StatusCodes.Status500InternalServerError);
         }
     }
 

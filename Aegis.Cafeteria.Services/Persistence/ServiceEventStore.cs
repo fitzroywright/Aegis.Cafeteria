@@ -330,17 +330,21 @@ public sealed class ServiceEventStore
 
         await using ServiceDbContext database = await this.factory.CreateDbContextAsync(cancellationToken);
 
-        return await database.Events
-            .AsNoTracking()
-            .AnyAsync
-            (
-                serviceEvent =>
-                       serviceEvent.OccurredAt >= start
-                    && serviceEvent.OccurredAt < end
-                    && financialKinds.Contains(serviceEvent.Kind)
-                    && serviceEvent.ExternalPublishedAt == null
-                , cancellationToken
-            );
+        // SQLite stores DateTimeOffset as text and cannot translate range comparisons.
+        // Keep the offset for UTC conversion, dropping fractional seconds before SQLite
+        // can round the last instant of the month into the following month.
+        IQueryable<ServiceEventRow> period = database.Database.IsSqlite()
+            ? database.Events.FromSql($"""
+                SELECT * FROM "CafeteriaServiceEvents"
+                WHERE strftime('%Y-%m', substr("OccurredAt", 1, 19) ||
+                    CASE WHEN substr("OccurredAt", -6, 1) IN ('+', '-')
+                         THEN substr("OccurredAt", -6) ELSE '' END) = {start.ToString("yyyy-MM", System.Globalization.CultureInfo.InvariantCulture)}
+                """)
+            : database.Events.Where(e => e.OccurredAt >= start && e.OccurredAt < end);
+
+        return await period.AnyAsync(
+            e => e.ExternalPublishedAt == null && financialKinds.Contains(e.Kind),
+            cancellationToken);
     }
 
     public async Task RecordPublicationAttemptAsync

@@ -11,6 +11,8 @@ using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Hosting;
 using Microsoft.Extensions.Logging;
 
+internal sealed class MonthCloseConflictException(string message) : InvalidOperationException(message);
+
 /// <summary>
 /// Closes completed Cafeteria account periods without requiring a management operator.
 /// The worker is idempotent: existing employee close events are never recreated.
@@ -65,12 +67,12 @@ public sealed class MonthClosingWorker(
         DateOnly currentPeriod = new(DateTime.Today.Year, DateTime.Today.Month, 1);
         if (selectedPeriod >= currentPeriod)
         {
-            throw new InvalidOperationException("Only a completed month can be closed.");
+            throw new MonthCloseConflictException("Only a completed month can be closed.");
         }
 
         if (await events.HasPendingFinancialPublicationForPeriodAsync(year, month, cancellationToken))
         {
-            throw new InvalidOperationException(
+            throw new MonthCloseConflictException(
                 $"Month {year:D4}-{month:D2} still has unpublished financial events and cannot be closed yet.");
         }
 
@@ -79,7 +81,7 @@ public sealed class MonthClosingWorker(
 
         if (allocations.Count == 0)
         {
-            throw new InvalidOperationException(
+            throw new MonthCloseConflictException(
                 $"Month {year:D4}-{month:D2} has not been opened and cannot be closed automatically.");
         }
 
