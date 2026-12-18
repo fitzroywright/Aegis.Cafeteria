@@ -1179,11 +1179,11 @@ public sealed class MainForm : Form
             this.customerDisplayScreen.Bounds);
     }
 
-    private void ShowCustomerDisplay(CustomerAccountView account, IReadOnlyList<CustomerMonthlyTransactionView> history)
+    private void ShowCustomerDisplay(CustomerAccountView account, IReadOnlyList<CustomerMonthlyTransactionView> history, bool historyLoaded = true)
     {
         if (this.customerDisplay is null || this.customerDisplayScreen is null) return;
         this.customerDisplay.PlaceOn(this.customerDisplayScreen);
-        this.customerDisplay.ShowCustomer(account, history, account.Period.Year, account.Period.Month);
+        this.customerDisplay.ShowCustomer(account, history, account.Period.Year, account.Period.Month, historyLoaded);
         if (!this.customerDisplay.Visible) this.customerDisplay.Show();
         this.customerDisplay.BringToFront();
     }
@@ -1192,7 +1192,7 @@ public sealed class MainForm : Form
     {
         try
         {
-            ShowCustomerDisplay(account, account.Transactions);
+            ShowCustomerDisplay(account, account.Transactions, historyLoaded: false);
         }
         catch (Exception ex)
         {

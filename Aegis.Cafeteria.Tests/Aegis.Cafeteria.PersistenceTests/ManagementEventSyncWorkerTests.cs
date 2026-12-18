@@ -4,6 +4,7 @@ using Aegis.Cafeteria.Domain.Customers;
 using Aegis.Cafeteria.Domain.Services;
 using Aegis.Cafeteria.Infrastructure.Configuration;
 using Aegis.Cafeteria.Infrastructure.Persistence;
+using Aegis.Cafeteria.Infrastructure.Security;
 using Aegis.Cafeteria.Infrastructure.Services;
 using Microsoft.EntityFrameworkCore;
 using Microsoft.Extensions.Logging.Abstractions;
@@ -17,6 +18,49 @@ namespace Aegis.Cafeteria.PersistenceTests;
 
 public sealed class ManagementEventSyncWorkerTests
 {
+    [Fact]
+    public async Task ShutdownDuringEventRequest_CompletesWithoutFaulting()
+    {
+        string file = SqliteTestDatabase.CreatePath("shutdown-sync");
+        try
+        {
+            var factory = new LocalDbContextFactory(DbContextOptionsFactory.CreateLocal(
+                new CafeteriaPersistenceOptions { LocalSqliteConnectionString = $"Data Source={file}" }));
+            await using (var db = factory.CreateDbContext()) await db.Database.EnsureCreatedAsync();
+            var pending = new PendingRequest();
+            using var http = new HttpClient(new PosServicesTokenHandler(new PosServicesSession()) { InnerHandler = pending })
+                { BaseAddress = new Uri("http://test/") };
+            using var worker = new ManagementEventSyncWorker(new CafeteriaServicesClient(http),
+                new CafeteriaServicesOptions { Enabled = true }, factory, null!, null!,
+                new CustomerAccountChangeNotifier(NullLogger<CustomerAccountChangeNotifier>.Instance),
+                new ManagementEventWakeSignal(), NullLogger<ManagementEventSyncWorker>.Instance);
+            using var timeout = new CancellationTokenSource(TimeSpan.FromSeconds(10));
+            await worker.StartAsync(default);
+            await pending.Started.Task.WaitAsync(timeout.Token);
+            await worker.StopAsync(timeout.Token);
+            await worker.ExecuteTask!.WaitAsync(timeout.Token);
+            Assert.True(pending.RequestToken.IsCancellationRequested);
+        }
+        finally
+        {
+            SqliteTestDatabase.Delete(file);
+        }
+    }
+
+    private sealed class PendingRequest : HttpMessageHandler
+    {
+        public TaskCompletionSource Started { get; } = new(TaskCreationOptions.RunContinuationsAsynchronously);
+        public CancellationToken RequestToken { get; private set; }
+
+        protected override async Task<HttpResponseMessage> SendAsync(HttpRequestMessage request, CancellationToken cancellationToken)
+        {
+            RequestToken = cancellationToken;
+            Started.SetResult();
+            await Task.Delay(Timeout.Infinite, cancellationToken);
+            throw new InvalidOperationException("The pending request should have been cancelled.");
+        }
+    }
+
     [Fact]
     public async Task ReservedProductImport_IsAcknowledgedWithoutCreatingAProduct()
     {

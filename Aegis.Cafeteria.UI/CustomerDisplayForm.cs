@@ -1,4 +1,5 @@
 using Aegis.Cafeteria.Application.Reporting;
+using Aegis.Cafeteria.Presentation;
 
 namespace Aegis.Cafeteria.UI;
 
@@ -32,6 +33,9 @@ public sealed class CustomerDisplayForm : Form
     private readonly Label noHistory = new() { AutoSize = true, Text = "No transactions in the current month.", Font = new Font("Segoe UI", 13), ForeColor = Muted, Visible = false, Margin = new Padding(4, 16, 0, 0) };
     private readonly DataGridView history = CreateGrid();
     private readonly BindingSource historySource = new();
+    private readonly Label expenditure = new() { AutoSize = true, Font = new Font("Segoe UI", 14, FontStyle.Bold), ForeColor = Navy };
+    private readonly Panel footer = new() { Dock = DockStyle.Bottom, Height = 44, BackColor = Navy, ForeColor = Color.White };
+    private CustomerExpenditure totals;
 
     public CustomerDisplayForm()
     {
@@ -61,8 +65,13 @@ public sealed class CustomerDisplayForm : Form
         }
     }
 
-    public void ShowCustomer(CustomerAccountView account, IReadOnlyList<CustomerMonthlyTransactionView> currentMonthTransactions, int currentYear, int currentMonth)
+    public void ShowCustomer(CustomerAccountView account, IReadOnlyList<CustomerMonthlyTransactionView> currentMonthTransactions, int currentYear, int currentMonth, bool historyLoaded = true)
     {
+        this.totals = CustomerExpenditure.Calculate(currentMonthTransactions);
+        this.expenditure.Text = historyLoaded ? $"Total expenditure: {Money(this.totals.Total)}" : "Total expenditure: …";
+        this.expenditure.Visible = !account.Customer.IsCashCustomer;
+        this.footer.Visible = historyLoaded && currentMonthTransactions.Count > 0;
+        this.footer.Invalidate();
         this.idleClock.StopClock();
         this.idleClock.Visible = false;
         this.customerContent.Visible = true;
@@ -123,7 +132,7 @@ public sealed class CustomerDisplayForm : Form
                 transaction.CashAmount,
                 balance);
         }).ToList();
-        this.noHistory.Visible = currentMonthTransactions.Count == 0;
+        this.noHistory.Visible = historyLoaded && currentMonthTransactions.Count == 0;
         this.history.Visible = currentMonthTransactions.Count > 0;
     }
 
@@ -158,7 +167,11 @@ public sealed class CustomerDisplayForm : Form
         identity.Controls.Add(this.photo, 0, 0);
         FlowLayoutPanel details = new() { Dock = DockStyle.Fill, AutoSize = true, FlowDirection = FlowDirection.TopDown, WrapContents = false };
         details.Controls.Add(this.name);
-        details.Controls.Add(this.creditLimitSummary);
+        FlowLayoutPanel summary = new() { AutoSize = true, Margin = Padding.Empty, WrapContents = false };
+        summary.Controls.Add(this.creditLimitSummary);
+        this.expenditure.Margin = new Padding(24, 3, 0, 0);
+        summary.Controls.Add(this.expenditure);
+        details.Controls.Add(summary);
         details.Controls.Add(this.eligibility);
         details.Controls.Add(this.period);
         details.Controls.Add(BuildFinancialGrid());
@@ -167,6 +180,11 @@ public sealed class CustomerDisplayForm : Form
         root.Controls.Add(identityCard, 0, 1);
         Panel historyCard = new() { Dock = DockStyle.Fill, BackColor = Color.White, Padding = new Padding(28) };
         historyCard.Controls.Add(this.history);
+        historyCard.Controls.Add(this.footer);
+        this.footer.Font = new Font(this.history.Font, FontStyle.Bold);
+        this.footer.Paint += PaintTotals;
+        this.history.ColumnWidthChanged += (_, _) => this.footer.Invalidate();
+        this.history.Scroll += (_, _) => this.footer.Invalidate();
         historyCard.Controls.Add(this.noHistory);
         historyCard.Controls.Add(this.historyTitle);
         this.history.Dock = DockStyle.Fill;
@@ -176,6 +194,22 @@ public sealed class CustomerDisplayForm : Form
         this.customerContent.Controls.Add(root);
         Controls.Add(this.customerContent);
         Controls.Add(this.idleClock);
+    }
+
+    private void PaintTotals(object? sender, PaintEventArgs e)
+    {
+        if (this.history.Columns.Count < 7) return;
+        var flags = TextFormatFlags.VerticalCenter | TextFormatFlags.SingleLine | TextFormatFlags.EndEllipsis;
+        int firstAmount = this.history.GetColumnDisplayRectangle(3, false).Left;
+        TextRenderer.DrawText(e.Graphics, "Purchases less refunds", this.footer.Font,
+            new Rectangle(8, 0, Math.Max(0, firstAmount - 8), this.footer.Height), Color.White, flags);
+        decimal[] values = [this.totals.Total, this.totals.Card, this.totals.Cash, this.totals.Credit];
+        for (int i = 0; i < values.Length; i++)
+        {
+            var column = this.history.GetColumnDisplayRectangle(i + 3, false);
+            TextRenderer.DrawText(e.Graphics, Money(values[i]), this.footer.Font,
+                new Rectangle(column.Left, 0, column.Width, this.footer.Height), Color.White, flags | TextFormatFlags.Right);
+        }
     }
 
     private Control BuildFinancialGrid()

@@ -2,6 +2,7 @@
   <PropertyGroup>
     <OutputType>WinExe</OutputType>
     <TargetFramework>net11.0</TargetFramework>
+    <CommonRoot Condition="'$(CommonRoot)' == ''">$(MSBuildThisFileDirectory)..\..\Common</CommonRoot>
     <ImplicitUsings>enable</ImplicitUsings>
     <Nullable>enable</Nullable>
   </PropertyGroup>
@@ -27,4 +28,12 @@
     <None Update="appsettings.json"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
     <None Update="appsettings.Development.json"><CopyToOutputDirectory>PreserveNewest</CopyToOutputDirectory></None>
   </ItemGroup>
+  <ItemGroup>
+    <ProjectReference Include="$(CommonRoot)\Common.Security\Common.Security.Plugin.ActiveDirectory\Common.Security.Plugin.ActiveDirectory.csproj"
+                      AdditionalProperties="Configuration=$(Configuration)" ReferenceOutputAssembly="false" />
+    <CafeteriaPluginProject Include="$(CommonRoot)\Common.Security\Common.Security.Plugin.ActiveDirectory\Common.Security.Plugin.ActiveDirectory.csproj" />
+    <PackageReference Include="System.DirectoryServices.Protocols" Version="11.0.0" />
+    <EmbeddedResource Include="../Aegis.Cafeteria.UI/Assets/Cafeteria.ico" LogicalName="Cafeteria.ico" />
+  </ItemGroup>
+  <Import Project="..\build\Cafeteria.PluginStaging.targets" />
 </Project>

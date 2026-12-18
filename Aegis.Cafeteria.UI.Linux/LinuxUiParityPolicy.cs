@@ -15,6 +15,12 @@ internal static class LinuxUiParityPolicy
     private static readonly IBrush White = Brushes.White;
     private static readonly HashSet<Window> ConfiguredWindows = [];
 
+    public static WindowIcon CreateIcon()
+    {
+        using var stream = typeof(LinuxUiParityPolicy).Assembly.GetManifestResourceStream("Cafeteria.ico")!;
+        return new WindowIcon(stream);
+    }
+
     public static void ConfigureApplicationCulture()
     {
         CafeteriaPresentationCulture.ConfigureCurrentCulture();

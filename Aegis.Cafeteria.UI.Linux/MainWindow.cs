@@ -12,6 +12,7 @@ using System.Diagnostics;
 using Aegis.Cafeteria.Domain.Identification;
 using Aegis.Cafeteria.Infrastructure.Configuration;
 using Aegis.Cafeteria.Infrastructure.Services;
+using Aegis.Cafeteria.Infrastructure.Security;
 using Microsoft.Extensions.DependencyInjection;
 using Avalonia;
 using Avalonia.Controls;
@@ -36,7 +37,14 @@ public sealed class MainWindow : Window
     private readonly IRecentTransactionQuery recentTransactionQuery;
     private readonly CafeteriaPersistenceOptions persistenceOptions;
     private readonly IOperatorSession operatorSession;
-    private readonly IOperatorAuthenticator operatorAuthenticator;
+    private readonly CustomerRefreshState customerRefresh = new();
+    private readonly ICustomerAccountQuery accountQuery;
+    private readonly CommonSecurityOperatorAuthenticator managerAuthenticator;
+    private readonly CheckBox useCredit = new() { Content = "Employee credit", IsEnabled = false };
+    private readonly TextBlock creditDebt = ValueText();
+    private bool checkingOut;
+    private bool closed;
+    private bool reconnecting;
     private readonly IManagerAuthorizationRegistry managerAuthorization;
     private readonly PosVoidService voidService;
     private readonly RefundService refundService;
@@ -123,7 +131,8 @@ public sealed class MainWindow : Window
         IRecentTransactionQuery recentTransactionQuery,
         CafeteriaPersistenceOptions persistenceOptions,
         IOperatorSession operatorSession,
-        IOperatorAuthenticator operatorAuthenticator,
+        CommonSecurityOperatorAuthenticator managerAuthenticator,
+        ICustomerAccountQuery accountQuery,
         IManagerAuthorizationRegistry managerAuthorization,
         PosVoidService voidService,
         RefundService refundService,
@@ -143,7 +152,9 @@ public sealed class MainWindow : Window
         this.recentTransactionQuery = recentTransactionQuery;
         this.persistenceOptions = persistenceOptions;
         this.operatorSession = operatorSession;
-        this.operatorAuthenticator = operatorAuthenticator;
+        this.managerAuthenticator = managerAuthenticator;
+        this.accountQuery = accountQuery;
+        Icon = LinuxUiParityPolicy.CreateIcon();
         this.managerAuthorization = managerAuthorization;
         this.voidService = voidService;
         this.refundService = refundService;
@@ -168,9 +179,8 @@ public sealed class MainWindow : Window
 
         Opened += async (_, _) =>
         {
-            var login = new OperatorLoginWindow(operatorAuthenticator, operatorSession);
-            var signedIn = await login.ShowDialog<bool>(this);
-            if (!signedIn) { closeConfirmed = true; Close(); return; }
+            // LinuxDesktopRunner has already completed operator sign-in.
+            if (!operatorSession.IsAuthenticated) { closeConfirmed = true; Close(); return; }
             UpdateOperatorStatus();
             InitializeCustomerDisplay();
             await LoadProductsAsync();
@@ -187,6 +197,8 @@ public sealed class MainWindow : Window
         };
         Closed += (_, _) =>
         {
+            closed = true;
+            customerRefresh.ChangeSelection();
             cacheTimer.Stop();
             inactivityTimer.Stop();
             nameSearchTimer.Stop();
@@ -217,6 +229,7 @@ public sealed class MainWindow : Window
         {
             RegisterActivity();
             nameSearchTimer.Stop();
+            nameSearchCancellation?.Cancel();
             if (CustomerLookupResolver.LooksLikeNameSearch(lookup.Text)) nameSearchTimer.Start();
         };
         nameSearchTimer.Tick += async (_, _) =>
@@ -238,6 +251,7 @@ public sealed class MainWindow : Window
         productList.DoubleTapped += (_, _) => AddSelectedProduct();
         cartList.DoubleTapped += (_, _) => RemoveSelectedCartRow();
         searchResults.DoubleTapped += async (_, _) => await LoadSelectedCandidateAsync();
+        useCredit.IsCheckedChanged += (_, _) => UpdatePaymentState();
         cafeteriaTender.TextChanged += (_, _) => UpdatePaymentState();
         cashTender.TextChanged += (_, _) => UpdateAccountTenderFromCash();
         checkoutButton.Click += async (_, _) => { RegisterActivity(); await CheckoutAsync(); };
@@ -542,9 +556,10 @@ public sealed class MainWindow : Window
         AddFinancialRow(finances, 2, "Employee-Funded Remaining", nonSubsidyRemaining);
         AddFinancialRow(finances, 3, "Total Available to Spend", available);
         AddFinancialRow(finances, 4, "Debt Brought Forward", carriedDebt);
-        AddFinancialRow(finances, 5, "Customer Responsibility (before payments)", customerLiability);
-        AddFinancialRow(finances, 6, "Customer Payments", customerPaymentsValue);
-        AddFinancialRow(finances, 7, "Employee Amount Due", employeeAmountDue);
+        AddFinancialRow(finances, 5, "Credit Sales This Month", creditDebt);
+        AddFinancialRow(finances, 6, "Customer Responsibility (before payments)", customerLiability);
+        AddFinancialRow(finances, 7, "Customer Payments", customerPaymentsValue);
+        AddFinancialRow(finances, 8, "Employee Amount Due", employeeAmountDue);
         Grid.SetRow(finances, 1);
         panel.Children.Add(finances);
 
@@ -692,6 +707,9 @@ public sealed class MainWindow : Window
         var tenders = new Grid { ColumnSpacing = 8 };
         tenders.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
         tenders.ColumnDefinitions.Add(new ColumnDefinition(new GridLength(1, GridUnitType.Star)));
+        tenders.ColumnDefinitions.Add(new ColumnDefinition(GridLength.Auto));
+        Grid.SetColumn(useCredit, 2);
+        tenders.Children.Add(useCredit);
         tenders.Children.Add(cafeteriaTender);
         Grid.SetColumn(cashTender, 1);
         tenders.Children.Add(cashTender);
@@ -712,7 +730,7 @@ public sealed class MainWindow : Window
         paymentSummary.Children.Add(newResponsibility);
         var payLaterHint = new TextBlock
         {
-            Text = "Enter cash received and the Cafeteria Account charge account amount adjusts automatically. Amounts above remaining company subsidy become customer responsibility for later payment or employee amount due.",
+            Text = "Enter cash received to adjust the account charge. Select Employee credit to charge any unpaid remainder to the employee.",
             TextWrapping = Avalonia.Media.TextWrapping.Wrap,
             FontSize = 12
         };
@@ -746,7 +764,9 @@ public sealed class MainWindow : Window
             var cache = await Task.Run(() => employeeCacheStatusProvider.GetAsync());
             ReferenceRefreshRunStatus? run = services.GetService<ReferenceDataRefreshService>()?.BackgroundStatus;
             employeeRefreshProgress.IsVisible = cache.RefreshInProgress || run?.Running == true;
-            refreshEmployeesButton.IsEnabled = !employeeRefreshProgress.IsVisible;
+            refreshEmployeesButton.IsEnabled = !employeeRefreshProgress.IsVisible && !reconnecting;
+            refreshEmployeesButton.Content = services.GetRequiredService<PosServicesSession>().RequiresSignIn
+                ? "Reconnect and refresh" : "Refresh reference data";
             if (cache.RefreshInProgress)
             {
                 cacheStatus.Text = $"Refreshing employees: {cache.RefreshedEmployeeCount:N0} saved • {cache.CompletedBatchCount:N0} batches";
@@ -794,16 +814,35 @@ public sealed class MainWindow : Window
         }
     }
 
-    private Task RefreshCustomersAsync()
+    private async Task RefreshCustomersAsync()
     {
         ReferenceDataRefreshService? refresh = services.GetService<ReferenceDataRefreshService>();
         if (refresh is not null)
         {
+            if (!await EnsureServicesSessionAsync()) return;
             refresh.StartBackgroundRefresh(DateOnly.FromDateTime(DateTime.Today));
             cacheStatus.Text = "Starting background refresh...";
             refreshEmployeesButton.IsEnabled = false;
         }
-        return Task.CompletedTask;
+    }
+
+    private async Task<bool> EnsureServicesSessionAsync(Window? owner = null)
+    {
+        var session = services.GetRequiredService<PosServicesSession>();
+        if (!session.RequiresSignIn) return true;
+        if (reconnecting || operatorSession.Current is not { } current) return false;
+        reconnecting = true;
+        try
+        {
+            var login = new OperatorLoginWindow(services.GetRequiredService<ServicesOperatorAuthenticator>(), operatorSession, current);
+            bool accepted = await login.ShowDialog<bool>(owner ?? this);
+            if (accepted && operatorSession.Current?.AccountId == current.AccountId && session.Token is not null)
+                return true;
+            session.Clear();
+            status.Text = "Service sign-in required. Select Reconnect to try again.";
+            return false;
+        }
+        finally { reconnecting = false; }
     }
 
     private async Task SearchNamesAsync()
@@ -816,8 +855,9 @@ public sealed class MainWindow : Window
         var ct = nameSearchCancellation.Token;
         try
         {
-            currentCandidates = await identification.SearchAsync(value, 20, ct);
+            var candidates = await identification.SearchAsync(value, 20, ct);
             if (ct.IsCancellationRequested) return;
+            currentCandidates = candidates;
             searchResults.ItemsSource = currentCandidates.Select(x => new SearchRow(x)).ToArray();
             status.Text = currentCandidates.Count == 0 ? "No matching employee found" : $"{currentCandidates.Count} employee match{(currentCandidates.Count == 1 ? string.Empty : "es")}";
         }
@@ -854,16 +894,22 @@ public sealed class MainWindow : Window
         if (uiOptions.CustomerInactivityTimeoutSeconds <= 0 || currentCustomer is null) return;
         if (DateTimeOffset.UtcNow - lastActivityUtc < TimeSpan.FromSeconds(uiOptions.CustomerInactivityTimeoutSeconds)) return;
         logger.LogInformation("Clearing customer {CustomerId} after {TimeoutSeconds} seconds of Linux POS inactivity", currentCustomer.Customer.Id, uiOptions.CustomerInactivityTimeoutSeconds);
+        if (checkingOut || reconnecting) return;
         ClearCustomer();
         RegisterActivity();
     }
 
     private async Task IdentifyAsync()
     {
+        long request = customerRefresh.BeginLookup();
+        nameSearchCancellation?.Cancel();
+        nameSearchTimer.Stop();
         var value = lookup.Text?.Trim() ?? string.Empty;
         if (value.Length == 0)
         {
-            currentCandidates = await identification.SearchAsync(string.Empty, 50);
+            var candidates = await identification.SearchAsync(string.Empty, 50);
+            if (!customerRefresh.IsCurrentLookup(request)) return;
+            currentCandidates = candidates;
             searchResults.ItemsSource = currentCandidates.Select(x => new SearchRow(x)).ToArray();
             status.Text = currentCandidates.Count == 0
                 ? "No customers are available in the local employee cache"
@@ -876,6 +922,7 @@ public sealed class MainWindow : Window
         {
             status.Text = "Identifying customer...";
             var result = await identification.ResolveAsync(value, 50);
+            if (!customerRefresh.IsCurrentLookup(request)) return;
             if (result.Account is not null)
             {
                 lookup.Text = string.Empty;
@@ -919,13 +966,25 @@ public sealed class MainWindow : Window
 
     private async Task LoadCustomerAsync(int customerId)
     {
+        long request = customerRefresh.BeginLookup();
         var account = await identification.LoadAsync(customerId);
-        if (account is not null) ShowCustomer(account);
+        if (account is not null && customerRefresh.IsCurrentLookup(request)) ShowCustomer(account);
     }
 
-    private void ShowCustomer(CustomerAccountView account)
+    private void ShowCustomer(CustomerAccountView account, bool refresh = false)
     {
+        if (closed) return;
+        if (!refresh)
+        {
+            customerRefresh.ChangeSelection();
+            nameSearchCancellation?.Cancel();
+            nameSearchTimer.Stop();
+            useCredit.IsChecked = false;
+        }
+        long historyRequest = customerRefresh.BeginHistory();
         currentCustomer = account;
+        useCredit.IsEnabled = TenderCustomerPolicy.Evaluate(account).CreditSalesAllowed;
+        if (!useCredit.IsEnabled) useCredit.IsChecked = false;
         if (orderWorkspace is not null) orderWorkspace.IsVisible = true;
         if (idleDashboard is not null) idleDashboard.IsVisible = false;
         UpdateRecentTransactionsVisibility();
@@ -936,7 +995,7 @@ public sealed class MainWindow : Window
             fundingStatus.Text = account.Customer.IsCashCustomer
                 ? "Cash customer - cash tender only"
                 : "Not eligible for cafeteria credit - cash purchases only";
-            foreach (var value in new[] { creditLimit, subsidyRemaining, nonSubsidyRemaining, available, carriedDebt, customerLiability, customerPaymentsValue, employeeAmountDue }) value.Text = "—";
+            foreach (var value in new[] { creditLimit, subsidyRemaining, nonSubsidyRemaining, available, carriedDebt, creditDebt, customerLiability, customerPaymentsValue, employeeAmountDue }) value.Text = "—";
         }
         else
         {
@@ -948,6 +1007,7 @@ public sealed class MainWindow : Window
             nonSubsidyRemaining.Text = Money(account.FinancialStatus.NonSubsidyAmountRemaining);
             available.Text = Money(Math.Max(0m, account.FinancialStatus.TotalAvailableToSpend));
             carriedDebt.Text = Money(account.FinancialStatus.CarriedForwardDebt);
+            creditDebt.Text = Money(account.FinancialStatus.CurrentCreditSaleDebt);
             customerLiability.Text = Money(account.FinancialStatus.GrossCustomerLiability);
             customerPaymentsValue.Text = Money(account.FinancialStatus.CustomerPayments);
             employeeAmountDue.Text = Money(account.FinancialStatus.EmployeeAmountDue);
@@ -967,8 +1027,33 @@ public sealed class MainWindow : Window
             ? "Cash customer ready"
             : "Cafeteria Services synchronization active";
         customerPaymentButton.IsEnabled = CustomerPaymentPolicy.Evaluate(account).Allowed;
-        UpdateCustomerDisplay(account);
-        UpdateCheckoutState();
+        if (!refresh) RefreshCart();
+        else UpdatePaymentState();
+        _ = LoadHistoryAsync(account, historyRequest);
+    }
+
+    private async Task LoadHistoryAsync(CustomerAccountView account, long request)
+    {
+        try
+        {
+            bool cash = account.Customer.IsCashCustomer;
+            UpdateCustomerDisplay(account, cash);
+            if (cash) return;
+            var history = await accountQuery.GetTransactionsAsync(account.Customer.Id, account.Period.Year, account.Period.Month);
+            if (closed || !customerRefresh.IsCurrentHistory(request)) return;
+            currentCustomer = account with { Transactions = history };
+            transactions.ItemsSource = history.Select(x => new TransactionRow(x)).ToArray();
+            UpdateCustomerDisplay(currentCustomer, true);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Unable to load customer transaction history");
+            if (!closed && customerRefresh.IsCurrentHistory(request))
+            {
+                status.Text = "Transaction history unavailable. Select the employee again.";
+                customerDisplay?.ShowHistoryError();
+            }
+        }
     }
 
     private async Task LoadProductsAsync(string? search = null)
@@ -1006,6 +1091,7 @@ public sealed class MainWindow : Window
 
     private void RefreshCart()
     {
+        useCredit.IsChecked = false;
         cartList.ItemsSource = cart.Select(x => new CartDisplayRow(x.ProductId, x.ProductName, x.UnitPrice, x.Quantity, x.Total)).ToArray();
         var total = cart.Sum(x => x.Total);
         cartTotal.Text = $"Total: {Money(total)}";
@@ -1026,7 +1112,7 @@ public sealed class MainWindow : Window
 
     private async Task CheckoutAsync()
     {
-        if (currentCustomer is null || cart.Count == 0) return;
+        if (checkingOut || currentCustomer is null || cart.Count == 0) return;
         int checkoutCustomerId = currentCustomer.Customer.Id;
         if (!TryGetPayment(out var accountAmount, out _, out var cashApplied, out TenderQuote? quote))
         {
@@ -1041,26 +1127,20 @@ public sealed class MainWindow : Window
 
         try
         {
+            checkingOut = true;
             checkoutButton.IsEnabled = false;
             await checkout.CompleteAsync(new PosCheckoutRequest(
                 currentCustomer,
                 cart.Select(x => new PosOrderLine(x.ProductId, x.ProductName, x.UnitPrice, x.Quantity)).ToArray(),
                 accountAmount,
                 cashApplied,
-                0m,
+                quote.CreditAmount,
                 operatorSession.Current?.UserId ?? throw new UnauthorizedAccessException("An authenticated cafeteria operator is required."),
                 persistenceOptions.TerminalId));
             cart.Clear();
             RefreshCart();
-            if (!currentCustomer.Customer.IsCashCustomer)
-            {
-                currentCustomer = await identification.LoadAsync(currentCustomer.Customer.Id);
-                if (currentCustomer is not null) ShowCustomer(currentCustomer);
-            }
-            else
-            {
-                ShowCustomer(CashCustomerAccountViewFactory.Create(DateOnly.FromDateTime(DateTime.Today)));
-            }
+            if (currentCustomer?.Customer.Id == checkoutCustomerId && !currentCustomer.Customer.IsCashCustomer)
+                await RefreshCustomerAsync(checkoutCustomerId);
             await LoadRecentTransactionsAsync();
             await LoadIdleDashboardAsync();
             status.Text = "Sale completed locally; synchronization queued";
@@ -1072,6 +1152,7 @@ public sealed class MainWindow : Window
         }
         finally
         {
+            checkingOut = false;
             UpdateCheckoutState();
         }
     }
@@ -1086,24 +1167,23 @@ public sealed class MainWindow : Window
             return;
         }
 
+        var paymentAccount = currentCustomer;
         decimal due = eligibility.MaximumPayment;
         var dialog = new CustomerPaymentWindow(currentCustomer.Customer.Name, due);
         var confirmed = await dialog.ShowDialog<bool>(this);
-        if (!confirmed) return;
+        if (!confirmed || currentCustomer?.Customer.Id != paymentAccount.Customer.Id) return;
 
         try
         {
             customerPaymentButton.IsEnabled = false;
             var operatorId = operatorSession.Current?.UserId ?? throw new UnauthorizedAccessException("An authenticated cafeteria operator is required.");
             await customerPayments.RecordAsync(currentCustomer, dialog.PaymentAmount, dialog.PaymentMethod, operatorId, dialog.Reference);
-            var customerId = currentCustomer.Customer.Id;
-            var refreshed = await identification.LoadAsync(customerId);
-            if (refreshed is not null) ShowCustomer(refreshed);
+            await RefreshCustomerAsync(paymentAccount.Customer.Id);
             status.Text = $"Customer payment recorded: {Money(dialog.PaymentAmount)}";
         }
         catch (Exception ex)
         {
-            logger.LogError(ex, "Customer payment failed for customer {CustomerId}", currentCustomer.Customer.Id);
+            logger.LogError(ex, "Customer payment failed for customer {CustomerId}", paymentAccount.Customer.Id);
             status.Text = $"Customer payment error: {ex.Message}";
         }
         finally
@@ -1115,20 +1195,28 @@ public sealed class MainWindow : Window
 
     private Task OnCustomerAccountChangedAsync(int customerId)
     {
-        if (currentCustomer?.Customer.Id != customerId) return Task.CompletedTask;
-        Dispatcher.UIThread.Post(async () =>
-        {
-            try
-            {
-                var refreshed = await identification.LoadAsync(customerId);
-                if (refreshed is not null) ShowCustomer(refreshed with { Identification = currentCustomer?.Identification });
-            }
-            catch (Exception ex)
-            {
-                logger.LogWarning(ex, "Could not refresh displayed customer {CustomerId}", customerId);
-            }
-        });
+        Dispatcher.UIThread.Post(async () => await RefreshCustomerAsync(customerId));
         return Task.CompletedTask;
+    }
+
+    private async Task RefreshCustomerAsync(int customerId)
+    {
+        if (closed || currentCustomer?.Customer.Id != customerId) return;
+        var identificationContext = currentCustomer.Identification;
+        long request = customerRefresh.BeginRefresh();
+        try
+        {
+            var refreshed = await identification.LoadAsync(customerId);
+            if (closed || !customerRefresh.IsCurrentRefresh(request)) return;
+            if (refreshed is null) { ClearCustomer(); return; }
+            ShowCustomer(refreshed with { Identification = identificationContext }, refresh: true);
+        }
+        catch (Exception ex)
+        {
+            logger.LogWarning(ex, "Could not refresh displayed customer {CustomerId}", customerId);
+            if (!closed && customerRefresh.IsCurrentRefresh(request))
+                fundingStatus.Text = "Balance refresh failed. Select the employee again.";
+        }
     }
 
     private async Task OpenProductMaintenanceAsync()
@@ -1147,7 +1235,7 @@ public sealed class MainWindow : Window
             , manager.UserId
         );
         ProductMaintenanceWindow window = new(maintenance,
-            this.services.GetService<ProductImportClient>(), manager.UserId);
+            this.services.GetService<ProductImportClient>(), manager.UserId, EnsureServicesSessionAsync);
         await window.ShowDialog(this);
         await LoadProductsAsync();
     }
@@ -1160,7 +1248,7 @@ public sealed class MainWindow : Window
             managerAuthorization.Grant(current);
             return current;
         }
-        var dialog = new ManagerAuthorizationWindow(operatorAuthenticator, managerAuthorization, action);
+        var dialog = new ManagerAuthorizationWindow(managerAuthenticator, managerAuthorization, action);
         return await dialog.ShowDialog<OperatorIdentity?>(this);
     }
 
@@ -1230,14 +1318,13 @@ public sealed class MainWindow : Window
 
         try
         {
-            var accountBeforeRefund = currentCustomer;
+            if (currentCustomer is not { } accountBeforeRefund || accountBeforeRefund.Customer.Id != order.CustomerId) return;
             var refund = refundService.Refund(order, refundDialog.SelectedItems, refundDialog.CafeteriaAccountAmount, refundDialog.CashAmount, manager.UserId, DateTimeOffset.Now, reason);
             await persistenceStore.SaveOrderAsync(order);
 
             if (!accountBeforeRefund.Customer.IsCashCustomer)
             {
-                currentCustomer = await identification.LoadAsync(accountBeforeRefund.Customer.Id);
-                if (currentCustomer is not null) ShowCustomer(currentCustomer);
+                await RefreshCustomerAsync(accountBeforeRefund.Customer.Id);
             }
             await LoadRecentTransactionsAsync();
             await LoadIdleDashboardAsync();
@@ -1271,19 +1358,24 @@ public sealed class MainWindow : Window
         }
         customerDisplay = new CustomerDisplayWindow();
         customerDisplay.PlaceOn(customerDisplayScreen.WorkingArea, customerDisplayScreen.Scaling);
+        customerDisplay.Show();
         logger.LogInformation("Linux customer-facing display enabled on secondary monitor {Bounds}", customerDisplayScreen.WorkingArea);
     }
 
-    private void UpdateCustomerDisplay(CustomerAccountView account)
+    private void UpdateCustomerDisplay(CustomerAccountView account, bool historyLoaded)
     {
         if (customerDisplay is null || customerDisplayScreen is null) return;
         customerDisplay.PlaceOn(customerDisplayScreen.WorkingArea, customerDisplayScreen.Scaling);
-        customerDisplay.ShowCustomer(account);
+        customerDisplay.ShowCustomer(account, historyLoaded);
         if (!customerDisplay.IsVisible) customerDisplay.Show();
     }
 
     private void ClearCustomer()
     {
+        customerRefresh.ChangeSelection();
+        nameSearchCancellation?.Cancel();
+        nameSearchTimer.Stop();
+        useCredit.IsEnabled = false;
         currentCustomer = null;
         if (orderWorkspace is not null) orderWorkspace.IsVisible = false;
         if (idleDashboard is not null) idleDashboard.IsVisible = true;
@@ -1299,7 +1391,7 @@ public sealed class MainWindow : Window
         customerName.Text = "No customer selected";
         fundingStatus.Text = string.Empty;
         period.Text = string.Empty;
-        foreach (var value in new[] { creditLimit, subsidyRemaining, nonSubsidyRemaining, available, carriedDebt, customerLiability, employeeAmountDue }) value.Text = "$0.00";
+        foreach (var value in new[] { creditLimit, subsidyRemaining, nonSubsidyRemaining, available, carriedDebt, creditDebt, customerLiability, customerPaymentsValue, employeeAmountDue }) value.Text = "$0.00";
         if (photo.Source is Bitmap old) old.Dispose();
         photo.Source = null;
         FocusCustomerLookup();
@@ -1337,7 +1429,7 @@ public sealed class MainWindow : Window
     {
         var hasCustomer = currentCustomer is not null;
         var hasOrder = hasCustomer && cart.Count > 0;
-        checkoutButton.IsEnabled = hasOrder &&
+        checkoutButton.IsEnabled = !checkingOut && hasOrder &&
             TryGetPayment(out _, out _, out _, out TenderQuote? quote) &&
             quote is not null &&
             quote.IsComplete;
@@ -1411,11 +1503,14 @@ public sealed class MainWindow : Window
         {
             paymentRemaining.Text = "Remaining: —";
             changeDue.Text = "Change: —";
+            newResponsibility.Text = "Check tender amounts";
             checkoutButton.IsEnabled = false;
             return;
         }
 
-        paymentRemaining.Text = $"Remaining: {Money(quote.RemainingAmount)}";
+        paymentRemaining.Text = quote.CreditAmount > 0m
+            ? $"Employee credit: {Money(quote.CreditAmount)}"
+            : $"Remaining: {Money(quote.RemainingAmount)}";
         changeDue.Text = $"Change: {Money(quote.ChangeAmount)}";
         newResponsibility.Text = $"New Customer Responsibility: {Money(quote.NewCustomerResponsibility)}";
         paymentRemaining.Foreground = quote.RemainingAmount > 0m ? Brushes.Red : Brushes.Green;
@@ -1457,10 +1552,10 @@ public sealed class MainWindow : Window
                 , tenderContext.AvailableToSpend
                 , tenderContext.SubsidyRemaining
                 , tenderContext.CafeteriaAccountAllowed
-                , creditSalesAllowed: false
+                , creditSalesAllowed: tenderContext.CreditSalesAllowed
                 , cafeteriaAccountAmount: accountAmount
                 , cashReceived: cashReceived
-                , useEmployeeCredit: false
+                , useEmployeeCredit: useCredit.IsChecked == true
             );
         }
         catch (InvalidOperationException)

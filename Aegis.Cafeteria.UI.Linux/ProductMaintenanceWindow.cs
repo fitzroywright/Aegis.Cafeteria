@@ -16,7 +16,7 @@ public sealed class ProductMaintenanceWindow : Window
     private readonly TextBlock status = new() { TextWrapping = Avalonia.Media.TextWrapping.Wrap };
     private IReadOnlyList<ProductCatalogItem> currentProducts = Array.Empty<ProductCatalogItem>();
 
-    public ProductMaintenanceWindow(IProductCatalogMaintenance products, ProductImportClient? importer, string manager)
+    public ProductMaintenanceWindow(IProductCatalogMaintenance products, ProductImportClient? importer, string manager, Func<Window, Task<bool>> ensureSession)
     {
         this.products = products;
 
@@ -24,13 +24,13 @@ public sealed class ProductMaintenanceWindow : Window
         Width = 720;
         Height = 620;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
-        Content = BuildLayout(importer, manager);
+        Content = BuildLayout(importer, manager, ensureSession);
 
         Opened += async (_, _) => await LoadProductsAsync();
         this.productList.SelectionChanged += (_, _) => LoadSelection();
     }
 
-    private Control BuildLayout(ProductImportClient? importer, string manager)
+    private Control BuildLayout(ProductImportClient? importer, string manager, Func<Window, Task<bool>> ensureSession)
     {
         Grid root = new()
         {
@@ -70,7 +70,7 @@ public sealed class ProductMaintenanceWindow : Window
         Button import = new() { Content = "Import", IsEnabled = importer != null };
         import.Click += async (_, _) =>
         {
-            if (importer is null) return;
+            if (importer is null || !await ensureSession(this) || !IsVisible) return;
             root.IsEnabled = false;
             status.Text = "Loading products...";
             try

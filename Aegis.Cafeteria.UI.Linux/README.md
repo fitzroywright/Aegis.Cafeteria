@@ -1,4 +1,4 @@
-# Linux POS — v52
+# Linux POS
 
 The Linux/Avalonia POS uses the same local offline persistence, Cafeteria Services integration boundary, and Common.Security operator authentication as Windows. FFP transaction mappings and direct FFP database configuration are service-side concerns, not POS concerns.
 
@@ -9,7 +9,9 @@ The Linux/Avalonia POS uses the same local offline persistence, Cafeteria Servic
 - Card/code/private-ID identification and live employee-name search.
 - Cash Customer.
 - Current-month customer details and transactions.
-- Products, cart, cafeteria-account/cash tender and checkout.
+- Products, cart, cafeteria-account and cash tender, optional eligible credit and checkout.
+- Secondary display with an idle clock, transaction history, tender totals and expenditure net of refunds.
+- Local price maintenance with service reconnection on Import.
 - New Customer, Manager Void and selected completed-sale Refund with manager authorization/reason.
 - Configurable inactivity privacy clear.
 - Reports menu using the shared 13-report catalog; report preview opens as HTML; reports can also be exported to Excel, PDF, or CSV.
@@ -26,10 +28,14 @@ The Linux/Avalonia POS uses the same local offline persistence, Cafeteria Servic
 ```
 Set `RecentTransactionCount` to `0` to hide the dashboard list.
 
-## Deliberate remaining differences
+## Reports and customer display
 Linux now includes the same Report Center workflow as Windows: report selection, date range, employee/product filters, grouping, voided-order option, preview, and HTML/CSV/Excel/PDF export. Linux also includes the dedicated second-monitor customer display; the shared transaction engine and schema remain unchanged.
 
-No central Aegis database or SignalR service is required. Local SQLite schema remains version 48.
+## Deployment
+
+Publish from the repository root with `dotnet publish Aegis.Cafeteria.UI.Linux -c Release -r linux-x64 --self-contained false -o artifacts/linux-parity`. Deploy the entire output including the plugins folder. Install the .NET 11 runtime and native LDAP libraries on the desktop. Give the POS user write access to /var/lib/aegis-cafeteria or configure a writable local SQLite path.
+
+Set a unique terminal ID. Verify access to https://cafeteria.ffpja.org and trust for the configured LDAPS servers. Test sign-in, service reconnect, checkout and second-monitor placement on the target desktop before rollout.
 
 
 ### Recent transactions visibility (v54)

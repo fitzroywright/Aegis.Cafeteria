@@ -8,7 +8,7 @@ using Aegis.Cafeteria.Infrastructure.Configuration;
 using Aegis.Cafeteria.Infrastructure.Logging;
 using Aegis.Cafeteria.Infrastructure.Persistence;
 using Aegis.Cafeteria.Infrastructure.Registration;
-using Aegis.Cafeteria.Infrastructure.Secrets;
+using Common.Security.Integration;
 using Aegis.Cafeteria.Infrastructure.Security;
 using Aegis.Cafeteria.Reporting;
 using Microsoft.Extensions.Configuration;
@@ -42,11 +42,9 @@ internal static class LinuxCafeteriaHost
 
     private static CafeteriaRuntimeOptions ResolveRuntime(HostApplicationBuilder builder)
     {
-        IApplicationSecretProvider startupSecrets = ApplicationSecretProviderFactory.Create(builder.Configuration);
         CafeteriaRuntimeOptions runtime = CafeteriaRuntimeOptionsResolver
             .ResolvePosAsync(
                 builder.Configuration,
-                startupSecrets,
                 "Aegis.Cafeteria.LinuxUI",
                 "Aegis Cafeteria Linux UI")
             .GetAwaiter()
@@ -64,11 +62,11 @@ internal static class LinuxCafeteriaHost
 
         OperatorSecurityOptions securityOptions = builder.Configuration.GetSection("Security").Get<OperatorSecurityOptions>() ?? new();
         CafeteriaUiOptions uiOptions = builder.Configuration.GetSection("Ui").Get<CafeteriaUiOptions>() ?? new();
-        builder.Services.AddSingleton(securityOptions);
+        AuthenticationPluginLoader.Register(builder.Services, builder.Configuration, builder.Environment.ContentRootPath);
+        builder.Services.AddCafeteriaOperatorAuthentication(securityOptions);
         builder.Services.AddSingleton(uiOptions);
         builder.Services.AddSingleton<IOperatorSession, OperatorSession>();
         builder.Services.AddSingleton<IManagerAuthorizationRegistry, ManagerAuthorizationRegistry>();
-        builder.Services.AddSingleton<IOperatorAuthenticator>(sp => sp.GetRequiredService<ServicesOperatorAuthenticator>());
         builder.Services.AddSingleton<IRefundAuthorizer, CommonSecurityRefundAuthorizer>();
         builder.Services.AddSingleton<IOrderVoidAuthorizer, CommonSecurityOrderVoidAuthorizer>();
         builder.Services.AddSingleton<RefundService>();

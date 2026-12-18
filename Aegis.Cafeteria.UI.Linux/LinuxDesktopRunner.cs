@@ -38,7 +38,7 @@ internal static class LinuxDesktopRunner
     private static ClassicDesktopStyleApplicationLifetime CreateLifetime(string[] args) => new()
     {
         Args = args,
-        ShutdownMode = Avalonia.Controls.ShutdownMode.OnLastWindowClose
+        ShutdownMode = Avalonia.Controls.ShutdownMode.OnExplicitShutdown
     };
 
     private static void ConfigureAvalonia(ClassicDesktopStyleApplicationLifetime lifetime) =>
@@ -64,10 +64,11 @@ internal static class LinuxDesktopRunner
 
         try
         {
-            host.StartAsync().GetAwaiter().GetResult();
+            Task.Run(() => host.StartAsync()).GetAwaiter().GetResult();
             MainWindow mainWindow = host.Services.GetRequiredService<MainWindow>();
             LinuxUiParityPolicy.Apply(mainWindow);
             lifetime.MainWindow = mainWindow;
+            lifetime.ShutdownMode = Avalonia.Controls.ShutdownMode.OnMainWindowClose;
             mainWindow.Show();
         }
         catch (Exception exception)

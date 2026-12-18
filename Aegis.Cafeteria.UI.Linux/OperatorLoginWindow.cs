@@ -9,18 +9,27 @@ public sealed class OperatorLoginWindow : Window
 {
     private readonly IOperatorAuthenticator authenticator;
     private readonly IOperatorSession session;
+    private readonly OperatorIdentity? reconnect;
     private readonly TextBox userName = new() { MinWidth = 320 };
     private readonly TextBox password = new() { MinWidth = 320, PasswordChar = '●' };
     private readonly TextBlock status = new() { Foreground = Brushes.Firebrick };
     private readonly Button signIn = new() { Content = "Sign In", MinWidth = 120 };
 
-    public OperatorLoginWindow(IOperatorAuthenticator authenticator, IOperatorSession session)
+    public OperatorLoginWindow(IOperatorAuthenticator authenticator, IOperatorSession session, OperatorIdentity? reconnect = null)
     {
         this.authenticator = authenticator;
         this.session = session;
-        Title = "Cafeteria Sign In";
+        this.reconnect = reconnect;
+        Icon = LinuxUiParityPolicy.CreateIcon();
+        Title = reconnect is null ? "Cafeteria Sign In" : "Reconnect to Cafeteria Services";
+        if (reconnect is not null)
+        {
+            userName.Text = reconnect.UserId;
+            userName.IsReadOnly = true;
+            Opened += (_, _) => password.Focus();
+        }
         Width = 520;
-        Height = 360;
+        Height = 420;
         CanResize = false;
         WindowStartupLocation = WindowStartupLocation.CenterOwner;
         Background = Brushes.White;
@@ -47,16 +56,21 @@ public sealed class OperatorLoginWindow : Window
 
     private async Task SignInAsync()
     {
+        if (!signIn.IsEnabled) return;
         signIn.IsEnabled = false;
         try
         {
             var identity = await authenticator.AuthenticateAsync(userName.Text ?? string.Empty, password.Text ?? string.Empty);
             password.Text = string.Empty;
             if (identity is null) { status.Text = "Sign-in failed."; return; }
-            session.SignIn(identity);
-            Close();
+            if (reconnect is null)
+            {
+                session.SignIn(identity);
+                Close();
+            }
+            else Close(true);
         }
-        catch (Exception ex) { status.Text = ex.GetBaseException().Message; }
-        finally { signIn.IsEnabled = true; }
+        catch (Exception) { status.Text = "Sign-in failed. Check your connection and account."; }
+        finally { password.Text = string.Empty; signIn.IsEnabled = true; }
     }
 }

@@ -6,6 +6,20 @@ and creates real Services and POS SQLite databases under a unique execution dire
 It does not start the ordinary Services host or background workers. No mock database
 or mock FFP provider contributes to integration evidence.
 
+## Legacy workflow scope
+
+The following legacy features are intentionally excluded from cutover requirements.
+
+- Unclaimed ticket processing (FFP05).
+- Tracking assigned, remaining or redeemed ticket quantities.
+- Dedicated breakfast, lunch, box and custom ticket workflows.
+
+Verify funding and spending as monetary amounts. FFP02.Price still sets daily
+credit and FFP00.Price sets daily subsidy. Ordinary product sales remain in scope.
+Unused positive credit expiration and debt carry-forward still require testing.
+Finance applies [stipend deductions through FFP Manager](FFP-MANAGER-STIPEND-TICKETS.md).
+Verify the monetary effect without requiring legacy ticket counters.
+
 ## Commission the environment
 
 1. Inspect the deployed Cafeteria Services configuration, environment overrides and
