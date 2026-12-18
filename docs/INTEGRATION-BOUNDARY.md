@@ -35,8 +35,8 @@ Aegis.Cafeteria.Services is the integration plane and is authoritative for an FF
 For a requested period the complete policy contains:
 
 - year and month;
-- FFP00-derived daily price rate;
-- FFP00-derived daily cost/subsidy rate;
+- FFP02.Price daily credit rate;
+- FFP00.Price daily company subsidy;
 - optional subsidy consumption mode; when omitted, Cafeteria uses `SubsidyConsumptionMode.Standard`;
 - the actual working-day dates for the period;
 - a policy version;
@@ -70,7 +70,7 @@ Cafeteria.Services stores the latest employee snapshot and version locally. Chan
 
 The effective eligible-from date is used with the authoritative working-day calendar to prorate a first-month allocation. Cafeteria does not infer entitlement from a monthly working-day count.
 
-For FFP, the Integration Plane only needs to supply the FFP00-derived price and cost plus the working-day calendar. It may omit the subsidy consumption mode because FFP uses the Cafeteria default, `SubsidyConsumptionMode.Standard`. A future company adapter can explicitly provide another supported enum value when its business rules require one.
+For FFP, the Integration Plane only needs to supply the FFP02 and FFP00 prices plus the working-day calendar. It may omit the subsidy consumption mode because FFP uses the Cafeteria default, `SubsidyConsumptionMode.Standard`. A future company adapter can explicitly provide another supported enum value when its business rules require one.
 
 ## Allocation ownership
 

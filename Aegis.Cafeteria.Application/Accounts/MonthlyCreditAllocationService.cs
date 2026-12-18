@@ -9,8 +9,8 @@ using System.Diagnostics;
 
 /// <summary>
 /// Creates immutable monthly funding once per month.
-/// Credit limit = eligible working days x configured credit-limit LunchItem.Price (default FFP00).
-/// Subsidy = eligible working days x configured subsidy LunchItem.Cost (default FFP00), capped at the credit limit.
+/// Credit limit = eligible working days x configured credit-limit LunchItem.Price (default FFP02).
+/// Subsidy = eligible working days x configured subsidy LunchItem.Price (default FFP00), capped at the credit limit.
 /// Current-month starters are prorated from their employment start date and inactive employees receive no credit.
 /// </summary>
 public sealed class MonthlyCreditAllocationService(

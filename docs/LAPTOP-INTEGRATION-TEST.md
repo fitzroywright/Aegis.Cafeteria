@@ -27,8 +27,8 @@ The Development service exposes these fake employees:
 
 Test policy rates are intentionally non-production values:
 
-- FFP00 Price: 500.00
-- FFP00 Cost: 300.00
+- FFP02 Price: 500.00
+- FFP00 Price: 300.00
 
 Test products are Test Meal, Test Drink, and Test Snack.
 

@@ -6,7 +6,7 @@
     "Database": "FFP",
     "Encrypt": true,
     "TrustServerCertificate": false,
-    "CreditLimitLunchItemCode": "FFP00",
+    "CreditLimitLunchItemCode": "FFP02",
     "SubsidyLunchItemCode": "FFP00",
     "MonthlyAllocationScanType": 3,
     "PurchaseScanType": 8,

@@ -28,10 +28,10 @@ or mock FFP provider contributes to integration evidence.
    If existing test employee IDs are expressly designated for acceptance, use an empty
    `fixtureCodePrefix` to rely on the explicit ID allowlist without renaming their codes.
    Missing IDs still block the run. The runner never deletes FFP data or rewrites the
-   shared FFP00/holiday reference data.
+   shared FFP02/FFP00/holiday reference data.
 4. Copy `configuration/acceptance.manifest.example.json` outside source control.
    Fill in the verified production inventory, fixture IDs, selected completed month,
-   independently checked FFP00 Price/Cost, expected holidays and expected working days.
+   independently checked FFP02.Price and FFP00.Price (manifest ExpectedPrice and ExpectedCost respectively), expected holidays and expected working days.
    Choose a fixture month/rates with nonzero employee-funded capacity for debt proofs.
    Pin the reviewed integration plugin binary using `integrationPluginSha256`.
    For Level 1 use `level: 1`; Level 2 uses `level: 2` and cannot qualify full integration.
@@ -54,7 +54,7 @@ September 2026, Level 1 and clean per-run databases under
 `D:\sqlite\cafeteria-acceptance`. Existing service/app configuration remains the
 source of the production database inventory; record its effective paths rather than
 changing the normal database configuration. Fill in the verified production Services/POS SQLite paths,
-verification name/time, local plugin path and SHA256, FFP00 Price/Cost and independently
+verification name/time, local plugin path and SHA256, FFP02.Price and FFP00.Price (manifest ExpectedPrice and ExpectedCost respectively) and independently
 verified September holidays/working days. FFP00 was confirmed unchanged over that period.
 The example is intentionally incomplete until those host-specific values are recorded.
 

@@ -123,7 +123,7 @@ public sealed class RefundAllocationRow
 public sealed class CafeteriaRatePolicyRow
 {
     public int Id { get; set; }
-    public string CreditLimitLunchItemCode { get; set; } = "FFP00";
+    public string CreditLimitLunchItemCode { get; set; } = "FFP02";
     public decimal CreditLimitPrice { get; set; }
     public string SubsidyLunchItemCode { get; set; } = "FFP00";
     public decimal SubsidyCost { get; set; }

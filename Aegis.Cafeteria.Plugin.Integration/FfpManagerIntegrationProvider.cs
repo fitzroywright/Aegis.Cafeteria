@@ -16,6 +16,7 @@ public sealed class FfpManagerIntegrationProvider :
     , IPagedWorkforceReferenceSource
 {
     private readonly IConfiguration configuration;
+    private const string RateVersion = "FFP02-price-FFP00-price:";
     private readonly ICafeteriaPolicyCache policyCache;
     private readonly ILogger<FfpManagerIntegrationProvider> logger;
 
@@ -44,14 +45,15 @@ public sealed class FfpManagerIntegrationProvider :
             await policyCache.SaveAsync(policy, cancellationToken);
             return policy;
         }
-        catch when (!forceReload && !cancellationToken.IsCancellationRequested)
+        catch (Exception ex) when (ex is SqlException or TimeoutException && !forceReload && !cancellationToken.IsCancellationRequested)
         {
             CafeteriaPolicySnapshot? cached = await policyCache.GetAsync(year, month, cancellationToken);
-            if (cached is null)
+            if (cached is null || !cached.Version.StartsWith(RateVersion, StringComparison.Ordinal))
             {
                 throw;
             }
 
+            cached.Validate();
             logger.LogWarning(
                 "FFP Manager policy source is unavailable; using last validated policy {Version} for {Year}-{Month:D2}",
                 cached.Version,
@@ -294,30 +296,28 @@ public sealed class FfpManagerIntegrationProvider :
         CancellationToken cancellationToken)
     {
         string connectionString = ResolveConnectionString();
-        decimal price;
-        decimal cost;
+        List<(string Code, decimal Price)> rates = [];
 
         await using SqlConnection connection = new(connectionString);
         await connection.OpenAsync(cancellationToken);
 
         await using (SqlCommand policyCommand = new(
             """
-            SELECT TOP 1 ISNULL(Price, 0), ISNULL(Cost, 0)
+            SELECT UPPER(LTRIM(RTRIM(Code))), Price
             FROM dbo.LunchItems
-            WHERE UPPER(CONVERT(nvarchar(64), Code)) = 'FFP00';
+            WHERE IsActive = 1 AND UPPER(LTRIM(RTRIM(Code))) IN ('FFP02', 'FFP00');
             """,
             connection))
         {
             await using SqlDataReader reader = await policyCommand.ExecuteReaderAsync(cancellationToken);
-            if (!await reader.ReadAsync(cancellationToken))
+            while (await reader.ReadAsync(cancellationToken))
             {
-                throw new InvalidOperationException(
-                    "FFP Manager does not contain the required FFP00 LunchItems policy row.");
+                if (reader.IsDBNull(1))
+                    throw new InvalidOperationException($"Missing price for {reader.GetString(0)}.");
+                rates.Add((reader.GetString(0), Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture)));
             }
-
-            price = Convert.ToDecimal(reader.GetValue(0), CultureInfo.InvariantCulture);
-            cost = Convert.ToDecimal(reader.GetValue(1), CultureInfo.InvariantCulture);
         }
+        var (price, subsidy) = LunchItemRatePolicyDeriver.GetRates(rates);
 
         IReadOnlyCollection<DateOnly> holidays =
             await ReadHolidaysAsync(connection, year, month, cancellationToken);
@@ -338,12 +338,12 @@ public sealed class FfpManagerIntegrationProvider :
             date = date.AddDays(1);
         }
 
-        string version = BuildVersion(
+        string version = RateVersion + BuildVersion(
         [
             year.ToString(CultureInfo.InvariantCulture),
             month.ToString(CultureInfo.InvariantCulture),
             price.ToString(CultureInfo.InvariantCulture),
-            cost.ToString(CultureInfo.InvariantCulture),
+            subsidy.ToString(CultureInfo.InvariantCulture),
             .. holidays.OrderBy(value => value).Select(value => value.ToString("yyyy-MM-dd", CultureInfo.InvariantCulture))
         ]);
 
@@ -351,7 +351,7 @@ public sealed class FfpManagerIntegrationProvider :
             year,
             month,
             price,
-            cost,
+            subsidy,
             workingDays,
             version,
             new DateTimeOffset(year, month, 1, 0, 0, 0, TimeSpan.Zero));

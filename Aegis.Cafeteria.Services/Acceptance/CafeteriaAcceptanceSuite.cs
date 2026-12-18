@@ -78,11 +78,11 @@ internal sealed class CafeteriaAcceptanceSuite(IServiceProvider services, Accept
             await checkpoint(Snapshot());
         }
 
-        await Check("CAF-01", $"FFP00 Price={manifest.ExpectedPrice}; Cost={manifest.ExpectedCost}", async () =>
+        await Check("CAF-01", $"FFP02 Price={manifest.ExpectedPrice}; FFP00 Price={manifest.ExpectedCost}", async () =>
         {
             policy = await services.GetRequiredService<ICafeteriaPolicyProvider>().GetPolicyAsync(manifest.Year, manifest.Month, true);
-            Equal(manifest.ExpectedPrice, policy.DailyCreditLimitRate, "FFP00.Price");
-            Equal(manifest.ExpectedCost, policy.DailyCompanySubsidyRate, "FFP00.Cost");
+            Equal(manifest.ExpectedPrice, policy.DailyCreditLimitRate, "FFP02.Price");
+            Equal(manifest.ExpectedCost, policy.DailyCompanySubsidyRate, "FFP02.Price");
             Require(!string.IsNullOrWhiteSpace(policy.Version), "Policy version is absent");
             return JsonSerializer.Serialize(policy);
         });
@@ -308,7 +308,7 @@ internal sealed class CafeteriaAcceptanceSuite(IServiceProvider services, Accept
         {
             var next = new DateOnly(manifest.Year, manifest.Month, 1).AddMonths(1);
             decimal expected = Math.Max(0, saleAmount - 1 - Subsidy);
-            Require(expected > 0, "Debt fixture is zero; adjust FFP00 Cost below Price so this proof cannot pass vacuously");
+            Require(expected > 0, "Debt fixture is zero; adjust FFP00 Price below FFP02 Price so this proof cannot pass vacuously");
             var snapshot = await services.GetRequiredService<StipendAccountSnapshotFactory>().BuildAsync(Employee, next.Year, next.Month);
             Equal(expected, snapshot.CarriedForwardDebt, "Service debt carry-forward");
             return JsonSerializer.Serialize(snapshot);

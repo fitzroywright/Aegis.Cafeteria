@@ -7,7 +7,7 @@ public static class CafeteriaAcceptanceCatalogue
     public const string Version = "1";
     public static IReadOnlyList<AcceptanceProofDefinition> Required { get; } =
     [
-        new("CAF-01", "FFP00 policy retrieval and interpretation", 2),
+        new("CAF-01", "FFP02/FFP00 policy retrieval and interpretation", 2),
         new("CAF-02", "Employee fields and eligibility", 2),
         new("CAF-03", "Holidays and working days", 2),
         new("CAF-04", "Automatic credit limit", 2, "Monthly Credit Allocation"),

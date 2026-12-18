@@ -92,7 +92,7 @@ public sealed class FfpManagerDatabaseContractTests
     }
 
     [Fact]
-    public async Task FfpManager_test_database_has_FFP00_policy_row()
+    public async Task FfpManager_test_database_has_credit_and_subsidy_prices()
     {
         if (string.IsNullOrWhiteSpace(ConnectionString))
         {
@@ -104,23 +104,18 @@ public sealed class FfpManagerDatabaseContractTests
 
         await using SqlCommand command = new(
             """
-            SELECT TOP 1 Price, Cost
+            SELECT UPPER(LTRIM(RTRIM(Code))), Price
             FROM LunchItems
-            WHERE UPPER(Code) = 'FFP00';
+            WHERE IsActive = 1 AND UPPER(LTRIM(RTRIM(Code))) IN ('FFP02', 'FFP00');
             """,
             connection);
 
         await using SqlDataReader reader = await command.ExecuteReaderAsync();
 
-        Assert.True(
-            await reader.ReadAsync(),
-            "FFPMANAGER_TEST must contain the FFP00 LunchItems policy row.");
-
-        decimal price = Convert.ToDecimal(reader.GetValue(0));
-        decimal cost = Convert.ToDecimal(reader.GetValue(1));
-
-        Assert.True(price >= 0m, "FFP00 Price cannot be negative.");
-        Assert.True(cost >= 0m, "FFP00 Cost cannot be negative.");
+        List<(string Code, decimal Price)> rates = [];
+        while (await reader.ReadAsync())
+            rates.Add((reader.GetString(0), Convert.ToDecimal(reader.GetValue(1))));
+        Aegis.Cafeteria.Application.Integration.LunchItemRatePolicyDeriver.GetRates(rates);
     }
 
     [Fact]

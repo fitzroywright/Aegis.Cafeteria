@@ -20,7 +20,7 @@ public sealed class ProductCatalogRefreshTests
     [Fact]
     public void Derive_ExcludesAllFfpPrefixedRowsFromSaleCatalog()
     {
-        CafeteriaCatalogSnapshot catalog=LunchItemRatePolicyDeriver.Derive([new ExternalProductSnapshot(100,"FFP00","Policy",800m,250m),new ExternalProductSnapshot(101,"FFP01","System Policy",850m,500m),new ExternalProductSnapshot(102,"FFP-JUICE","System Juice",200m,100m),new ExternalProductSnapshot(103,"LUNCH","Lunch",800m,500m)],DateTimeOffset.UtcNow);
+        CafeteriaCatalogSnapshot catalog=LunchItemRatePolicyDeriver.Derive([new ExternalProductSnapshot(100,"FFP00","Policy",250m,600m),new ExternalProductSnapshot(104,"FFP02","Credit",800m,250m),new ExternalProductSnapshot(101,"FFP01","System Policy",850m,500m),new ExternalProductSnapshot(102,"FFP-JUICE","System Juice",200m,100m),new ExternalProductSnapshot(103,"LUNCH","Lunch",800m,500m)],DateTimeOffset.UtcNow);
         Assert.Single(catalog.Products); Assert.Equal("LUNCH",catalog.Products[0].Code); Assert.DoesNotContain(catalog.Products,product=>product.Code.StartsWith("FFP",StringComparison.OrdinalIgnoreCase));
     }
 
